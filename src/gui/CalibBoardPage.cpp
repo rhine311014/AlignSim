@@ -60,23 +60,6 @@ constexpr Pose3DPreset kStandardPoses[] = {
 };
 constexpr int kStandardPoseCount = static_cast<int>(sizeof(kStandardPoses) / sizeof(kStandardPoses[0]));
 
-// 20261106 ZJH 构造绕中心点 (cx, cy) 的 3D 透视单应性变换 QTransform
-QTransform makePerspectiveTransform(double cx, double cy, double dPitchDeg, double dYawDeg, double dRollDeg)
-{
-    QTransform tr;
-    tr.translate(cx, cy);
-    if (std::abs(dRollDeg) > 1e-4) {
-        tr.rotate(dRollDeg, Qt::ZAxis);
-    }
-    if (std::abs(dPitchDeg) > 1e-4) {
-        tr.rotate(dPitchDeg, Qt::XAxis);
-    }
-    if (std::abs(dYawDeg) > 1e-4) {
-        tr.rotate(dYawDeg, Qt::YAxis);
-    }
-    tr.translate(-cx, -cy);
-    return tr;
-}
 }  // namespace
 
 // ============================================================
@@ -133,7 +116,10 @@ void CalibBoardView::paintEvent(QPaintEvent*)
         if (bHas3D) {
             painter.setRenderHint(QPainter::Antialiasing, true);
             painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
-            painter.setWorldTransform(makePerspectiveTransform(width() * 0.5, height() * 0.5, m_dPitchDeg, m_dYawDeg, m_dRollDeg), true);
+            // 20261129 ZJH 透视距离按板逻辑尺寸取 (CalibBoard::poseTransform), 大板不再四角飞出/翻折
+            painter.setWorldTransform(CalibBoard::poseTransform(QSizeF(m_image.width() / dDpr, m_image.height() / dDpr),
+                                                                QPointF(width() * 0.5, height() * 0.5),
+                                                                m_dPitchDeg, m_dYawDeg, m_dRollDeg), true);
         } else {
             painter.setRenderHint(QPainter::SmoothPixmapTransform, false);
         }
@@ -162,7 +148,8 @@ void CalibBoardView::paintEvent(QPaintEvent*)
     painter.save();
     if (bHas3D) {
         painter.setRenderHint(QPainter::Antialiasing, true);
-        painter.setWorldTransform(makePerspectiveTransform(width() * 0.5, height() * 0.5, m_dPitchDeg, m_dYawDeg, m_dRollDeg), true);
+        painter.setWorldTransform(CalibBoard::poseTransform(sizeFit, QPointF(width() * 0.5, height() * 0.5),
+                                                            m_dPitchDeg, m_dYawDeg, m_dRollDeg), true);
     }
     painter.translate(ptOrigin);
     CalibBoard::paint(painter, m_spec, u, true);  // 圆点抗锯齿
@@ -245,6 +232,12 @@ CalibBoardPage::CalibBoardPage(QWidget* pParent)
     auto* pBtnFit = new QPushButton(QStringLiteral("铺满目标屏"), pToolbarCard);
     pBtnFit->setToolTip(QStringLiteral("按目标显示器物理分辨率, 计算能完整放下整板 (含留白) 的最大整数格距; 全屏显示时会自动执行"));
     // 20261109 ZJH 格距受宽高比限制后, 另一方向自动加列/行占满 (会改动列×行)
+    // 20261129 ZJH 全屏前是否自动铺满: 关闭时保留用户格距 (如按目标 mm 换算的), 只有放不下才缩小并提示
+    m_pChkFullFit = new QCheckBox(QStringLiteral("全屏自动铺满"), pToolbarCard);
+    m_pChkFullFit->setChecked(true);
+    m_pChkFullFit->setToolTip(QStringLiteral("勾选: 全屏 1:1 显示前先按目标屏铺满 (会改格距, 勾选「自动补行列」时还会改列×行)。\n"
+                                             "不勾: 保留当前格距与列×行 (如按目标 mm 换算的物理格距), 只有整板放不下目标屏时才缩小格距并弹框提示。\n"
+                                             "点「换算像素格距」会自动取消勾选"));
     m_pChkFitGrow = new QCheckBox(QStringLiteral("自动补行列"), pToolbarCard);
     m_pChkFitGrow->setChecked(true);
     m_pChkFitGrow->setToolTip(QStringLiteral("铺满时格距定好后, 把列数/行数加到屏上放得下的最大值, 让标定板两个方向都占满屏幕"));
@@ -262,6 +255,7 @@ CalibBoardPage::CalibBoardPage(QWidget* pParent)
     pTopRow1->addWidget(m_pSpinPitchPx);
     pTopRow1->addWidget(m_pChkInvert);
     pTopRow1->addStretch();
+    pTopRow1->addWidget(m_pChkFullFit);
     pTopRow1->addWidget(m_pChkFitGrow);
     pTopRow1->addWidget(pBtnFit);
     pTopRow1->addWidget(pBtnFull);
@@ -483,6 +477,11 @@ CalibBoardPage::CalibBoardPage(QWidget* pParent)
     connect(pBtnSys, &QPushButton::clicked, this, &CalibBoardPage::onUseSystemPitch);
     connect(pBtnTarget, &QPushButton::clicked, this, &CalibBoardPage::onApplyTargetMm);
     connect(pBtnFit, &QPushButton::clicked, this, &CalibBoardPage::onFitScreen);
+    // 20261129 ZJH 手动切换「全屏自动铺满」后旧提示作废
+    connect(m_pChkFullFit, &QCheckBox::toggled, this, [this] {
+        m_strFitNotice.clear();
+        onParamsChanged();
+    });
     connect(pBtnFull, &QPushButton::clicked, this, &CalibBoardPage::onShowFullScreen);
     connect(pBtnPng, &QPushButton::clicked, this, &CalibBoardPage::onExportPng);
     connect(pBtnBatchPoses, &QPushButton::clicked, this, &CalibBoardPage::onExportBatchPoses);
@@ -554,7 +553,16 @@ void CalibBoardPage::onApplyTargetMm()
 {
     // 20261103 ZJH 目标 mm → 整数像素 (四舍五入), 实际 mm 在信息栏显示
     const int nPx = static_cast<int>(std::lround(m_pSpinTargetMm->value() / effectivePixelPitchMm()));
+    // 20261129 ZJH 用户要的是物理格距: 关掉全屏自动铺满, 否则「全屏 1:1 显示」会把刚换算的格距覆盖掉
+    m_strFitNotice.clear();
+    if (m_pChkFullFit->isChecked()) {
+        const QSignalBlocker bFit(m_pChkFullFit);
+        m_pChkFullFit->setChecked(false);
+        m_strFitNotice = QStringLiteral("已按目标 %1 mm 设格距, 「全屏自动铺满」已取消: 全屏时保留此格距, 放不下才缩小")
+                             .arg(m_pSpinTargetMm->value(), 0, 'f', 3);
+    }
     m_pSpinPitchPx->setValue(std::max(4, nPx));
+    onParamsChanged();  // 格距未变时 valueChanged 不触发, 这里确保提示刷新
 }
 
 void CalibBoardPage::onFitScreen()
@@ -574,7 +582,37 @@ void CalibBoardPage::onFitScreen()
         m_pSpinRows->setValue(fit.nRows);
         m_pSpinCodeSpacing->setValue(fit.nCodeSpacing);  // DM 码棋盘格可能被调小以保证码数
     }
+    m_strFitNotice.clear();  // 20261129 ZJH 手动铺满后旧提示作废
     onParamsChanged();  // 刷新预览、全屏窗口与视觉软件参数
+}
+
+bool CalibBoardPage::fitForFullScreen()
+{
+    // 20261129 ZJH 勾选「全屏自动铺满」时同「铺满目标屏」; 否则保留用户格距, 只有放不下才缩小格距
+    if (m_pChkFullFit->isChecked()) {
+        onFitScreen();
+        return false;  // 铺满不算缩小
+    }
+    const QSize sizeScreen = physicalScreenSize(selectedScreen());
+    const CalibBoardSpec specOld = spec();
+    const CalibBoardSpec fit = CalibBoard::fitForFullScreen(specOld, sizeScreen, false, false);
+    if (fit.nPitchPx >= specOld.nPitchPx && fit.nCodeSpacing == specOld.nCodeSpacing) {
+        return false;  // 放得下, 不改
+    }
+    const QSize sizeOld = CalibBoard::boardSizePx(specOld);
+    {
+        const QSignalBlocker b1(m_pSpinPitchPx), b2(m_pSpinCodeSpacing);
+        m_pSpinPitchPx->setValue(fit.nPitchPx);
+        m_pSpinCodeSpacing->setValue(fit.nCodeSpacing);
+    }
+    const double dPitchMm = effectivePixelPitchMm();
+    m_strFitNotice = QStringLiteral("整板 %1×%2 px 放不下目标屏 %3×%4 px, 格距已从 %5 px (%6 mm) 缩小到 %7 px (%8 mm); "
+                                    "视觉软件格距请按新值填写")
+                         .arg(sizeOld.width()).arg(sizeOld.height()).arg(sizeScreen.width()).arg(sizeScreen.height())
+                         .arg(specOld.nPitchPx).arg(specOld.nPitchPx * dPitchMm, 0, 'f', 4)
+                         .arg(fit.nPitchPx).arg(fit.nPitchPx * dPitchMm, 0, 'f', 4);
+    onParamsChanged();
+    return true;  // 已缩小
 }
 
 void CalibBoardPage::followScreen(QScreen* pScreen)
@@ -588,7 +626,10 @@ void CalibBoardPage::followScreen(QScreen* pScreen)
     if (m_pComboScreen->currentIndex() != nIndex) {
         m_pComboScreen->setCurrentIndex(nIndex);
     }
-    onFitScreen();  // 按新屏重新铺满
+    // 20261129 ZJH 按新屏重新铺满 (未勾选「全屏自动铺满」时只在放不下时缩小)
+    if (fitForFullScreen()) {
+        QMessageBox::information(m_pFullView ? m_pFullView->window() : this, QStringLiteral("全屏 1:1 显示"), m_strFitNotice);
+    }
 }
 
 CalibBoardSpec CalibBoardPage::spec() const
@@ -617,8 +658,17 @@ double CalibBoardPage::printPitchMm() const
     return m_pSpinPrintMm->value();
 }
 
-void CalibBoardPage::setSettings(const CalibBoardSpec& specIn, double dPixelPitchMm, double dPrintPitchMm)
+bool CalibBoardPage::fullScreenAutoFit() const
 {
+    return m_pChkFullFit->isChecked();
+}
+
+void CalibBoardPage::setSettings(const CalibBoardSpec& specIn, double dPixelPitchMm, double dPrintPitchMm, bool bFullScreenAutoFit)
+{
+    {
+        const QSignalBlocker bFit(m_pChkFullFit);  // 20261129 ZJH 下面统一刷新
+        m_pChkFullFit->setChecked(bFullScreenAutoFit);
+    }
     const CalibBoardSpec spec = CalibBoard::normalized(specIn);
     {
         // 20261103 ZJH 批量回填时屏蔽信号, 最后统一刷新一次
@@ -707,6 +757,10 @@ void CalibBoardPage::onParamsChanged()
                        .arg(m_pSpinPixelPitch->value(), 0, 'f', 5).arg(dSysPitch, 0, 'f', 5)
                        .arg(std::lround(std::abs(m_pSpinPixelPitch->value() / dSysPitch - 1.0) * 100));
     }
+    // 20261129 ZJH 全屏铺满/缩小的说明 (换算目标 mm 后取消自动铺满、放不下时缩小格距)
+    if (!m_strFitNotice.isEmpty()) {
+        strInfo += QStringLiteral("<br><font color='#D97706'>⚠ %1</font>").arg(m_strFitNotice.toHtmlEscaped());
+    }
     m_pLabelInfo->setText(strInfo);
     m_pTextDesc->setPlainText(CalibBoard::describe(board, board.nPitchPx * dPitchMm));
 }
@@ -717,7 +771,11 @@ void CalibBoardPage::onShowFullScreen()
     if (!pScreen) {
         return;
     }
-    onFitScreen();  // 20261109 ZJH 全屏前先按目标屏铺满, 不用再手动点「铺满目标屏」
+    // 20261109 ZJH 全屏前先按目标屏铺满, 不用再手动点「铺满目标屏」
+    // 20261129 ZJH 未勾选「全屏自动铺满」时保留用户格距, 放不下才缩小并弹框说明 (全屏后主界面信息栏看不到)
+    if (fitForFullScreen()) {
+        QMessageBox::information(this, QStringLiteral("全屏 1:1 显示"), m_strFitNotice);
+    }
     const CalibBoardSpec board = spec();
     auto* pView = new CalibBoardView(true, nullptr);
     pView->setBoard(CalibBoard::render(board, effectivePixelPitchMm()), board);
@@ -759,24 +817,8 @@ void CalibBoardPage::stepPose(int nDelta)
 QImage CalibBoardPage::renderBoardWithPose(const CalibBoardSpec& board, double dPitchMm,
                                            double dPitchDeg, double dYawDeg, double dRollDeg) const
 {
-    const QImage imgBase = CalibBoard::render(board, dPitchMm);
-    if (std::abs(dPitchDeg) <= 1e-4 && std::abs(dYawDeg) <= 1e-4 && std::abs(dRollDeg) <= 1e-4) {
-        return imgBase;
-    }
-    // 20261106 ZJH 带 3D 姿态导出时四周留出 20% 静区画布, 防止旋转或透视四角被裁切
-    const int nCanvasW = static_cast<int>(std::ceil(imgBase.width() * 1.24));
-    const int nCanvasH = static_cast<int>(std::ceil(imgBase.height() * 1.24));
-    QImage imgOut(nCanvasW, nCanvasH, QImage::Format_Grayscale8);
-    imgOut.setDotsPerMeterX(imgBase.dotsPerMeterX());
-    imgOut.setDotsPerMeterY(imgBase.dotsPerMeterY());
-    imgOut.fill(board.bInvert ? 0 : 255);
-    QPainter painter(&imgOut);
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
-    painter.setWorldTransform(makePerspectiveTransform(nCanvasW * 0.5, nCanvasH * 0.5, dPitchDeg, dYawDeg, dRollDeg), true);
-    painter.drawImage(QPointF((nCanvasW - imgBase.width()) * 0.5, (nCanvasH - imgBase.height()) * 0.5), imgBase);
-    painter.end();
-    return imgOut;
+    // 20261129 ZJH 画布与透视计算移到 CalibBoard::renderWithPose (可单元测试)
+    return CalibBoard::renderWithPose(board, dPitchMm, dPitchDeg, dYawDeg, dRollDeg);
 }
 
 void CalibBoardPage::onExportPng()

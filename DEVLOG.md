@@ -1,5 +1,61 @@
 # 开发记录
 
+## [2026-11-29]
+
+### 06:20 - 读回参数跟随脚本、两次一致确认 (分支 fix/review-20261129)
+- **修改文件**: `src/comm/PlcServer.h/.cpp`, `src/script/LuaEngine.h/.cpp`, `src/gui/MainWindow.cpp`, `scripts/lib/handshake.lua`, `tests/test_plcserver.cpp`, `tests/test_lua.cpp`, `联调说明.md`
+- **修改类型**: 修改
+- **修改内容**: 新增 Lua `SetPlcReadBack(触发, 回复触发, {回复区寄存器}, 周期, 超时)`, `hs.run` 开始时按实际 regs / pollMs / timeoutMs 设置读回参数; Lua 线程只调 `PlcServer::requestReadBackOverride` (排队到主线程, 与寄存器推送同一队列, 先换参数后处理触发), 脚本结束 (含出错/停止) 时 `requestReadBackReset` 恢复配置 comm.readBack; 参数非法在 Lua 里报错 (`PlcServer::validateReadBack`)。读回确认改为「回复触发非 0 且连续两次回复区完全相同」才写入本机并停止, 第一次非 0 只记下。test_plcserver +2 (先置触发后写码拿到新码、改地址后按新地址读回并恢复), test_lua +1 (SetPlcReadBack 参数); TSan 无告警
+- **说明**: 配置文件损坏时按新配置处理 (用默认值, 写 px/mm 物理像素标记, 不弹缩放迁移提示), 用户确认保持现状; 不可达异常码 9999 用户确认不变
+- **关联功能**: PLC 通信 (客户端模式)
+
+### 05:30 - 用户决定落实: 客户端按需读回、不可达默认 9999、DPR 迁移提示 (分支 fix/review-20261129)
+- **修改文件**: `src/comm/PlcServer.h/.cpp`, `src/core/AppConfig.h/.cpp`, `src/gui/MainWindow.cpp`, `CMakeLists.txt`, `tests/test_plcserver.cpp`
+- **修改类型**: 修改
+- **修改内容**: 客户端主站模式写触发 D100 非 0 后每 10ms 读远端回复区 D150~D159, 读到回复触发非 0 整块写入本机并停止; 清触发 / 30s 超时 (红字) / 断线 / 取消主站即停; 单个读请求在途, 1s 无应答重发; 远端回复触发为 0 时不写本机; 读回值不回推。主动读改为待应答队列 (修复基恩士读应答在写之后被丢弃)。参数 `ClientReadBackConfig` (配置 `comm.readBack`)。删除 onMasterPollTick / m_pPollTimer 死代码与「待决定」注释; test_plcserver +4 例 (本地假被动服务端、端到端 handshake)
+- **关联功能**: PLC 通信 (客户端模式)
+
+- **修改文件**: `scripts/lib/handshake.lua`, `tests/test_lua.cpp`, `联调说明.md`
+- **修改类型**: 修改
+- **修改内容**: `moveFailCode` 默认 9999 (`hs.MOVE_FAIL_CODE`), `false` 恢复不回码旧行为, 非数字报错; 联调说明新增「2.1 客户端模式」; test_lua 更新 handshakeMoveFailed、新增 handshakeMoveFailCodeInvalid
+- **关联功能**: UVW 平台 / 视觉握手
+
+- **修改文件**: `src/core/AppConfig.h/.cpp`, `src/gui/MainWindow.h/.cpp`, `CMakeLists.txt`, `tests/test_config.cpp` (新增), `联调说明.md`
+- **修改类型**: 新增
+- **修改内容**: 配置新增 `ui.pxPerMmPhysical` 标记 (首次运行/新保存为 true, 旧配置无此键为 false); 启动时旧配置 + DPR ≠ 1 非阻塞弹一次提示, 给出对位/拾取 px/mm 建议值 (旧值 × DPR), 点「知道了」后写标记保存, 不自动改值; 100% 直接写标记; 判断与文字为纯函数 `AppConfig::dprMigrationAdvice` / `dprMigrationText`; 新增 test_config 5 例。ctest 11/11 (ASan/UBSan), test_plcserver TSan 无告警
+- **关联功能**: 相机拍屏标定 (旧现场升级)
+
+### 03:50 - 代码审查修复 (分支 fix/review-20261129)
+- **修改文件**: `src/sim/PickScene.cpp`, `tests/test_scenes.cpp`
+- **修改类型**: 修改
+- **修改内容**: `stepConveyor` 删除越界空闲产品后按旧→新下标映射重算 `m_arrHeldIndex` (原先被吸产品不跟随、place 失败或指向新补产品); 新增 `pick_conveyorKeepsHeldIndex`
+- **关联功能**: 大视野拾取皮带步进
+
+- **修改文件**: `src/sim/CalibBoard.h/.cpp`, `src/gui/CalibBoardPage.cpp`, `tests/test_board.cpp`
+- **修改类型**: 修改
+- **修改内容**: 3D 姿态透视由 `QTransform::rotate` (投影距离固定 1024) 改为 `CalibBoard::poseTransform` (距离 = 2×max(板宽,板高), 显式单应), 任意角度 w ≥ 0.65 不翻折, 透视强度与板像素尺寸无关; 导出画布按透视后四角包围盒 (至少 1.24 倍, 留白 8px), 板中心仍在画布中心; 新增 `poseTransformInCanvas` / `renderWithPoseNotCropped`。小板 (≤ 512px) 透视比原来略弱 (距离 960~1024 → 2×板尺寸), 大板明显减弱
+- **关联功能**: 内参标定板合成姿态导出
+
+- **修改文件**: `src/gui/AlignView.h/.cpp`, `src/gui/PickView.cpp`, `src/gui/AlignPage.cpp`, `src/gui/PickPage.cpp`, `src/sim/AlignScene.h`, `src/sim/PickScene.h`, `src/motion/StageKinematics.h`, `CMakeLists.txt`, `tests/test_views.cpp` (新增), `联调说明.md`
+- **修改类型**: 修改
+- **修改内容**: 固定比例 px/mm 定义为物理屏幕像素, `WorldViewMapper::setupFixed` 加 DPR 参数, 视图按 px/mm ÷ DPR 绘制 (截图 QImage 仍按 1); 标定真值、CSV 屏幕px、视野像素本就按物理像素, 现与屏上一致。**注意: 在 Windows 缩放 ≠ 100% 的屏上已标定过的现场, 屏上比例会变 (旧版实际是 px/mm × DPR 物理像素), 需按 旧值 × DPR 重设 px/mm 或重新标定**; 新增 test_views (QT_SCALE_FACTOR=2)
+- **关联功能**: 相机拍屏标定
+
+- **修改文件**: `src/sim/CalibBoard.h/.cpp`, `src/gui/CalibBoardPage.h/.cpp`, `src/core/AppConfig.h/.cpp`, `src/gui/MainWindow.cpp`, `tests/test_board.cpp`, `联调说明.md`
+- **修改类型**: 修改
+- **修改内容**: 新增「全屏自动铺满」勾选 (默认开, 配置 `calibBoard.fullScreenAutoFit`); 「换算像素格距」后自动取消, 全屏时保留用户格距, 只有放不下才缩小并弹框/信息栏说明; 决策函数 `CalibBoard::fitForFullScreen`
+- **关联功能**: 内参标定板全屏 1:1
+
+- **修改文件**: `src/comm/IPlcProtocol.h`, `src/comm/KeyenceLinkProtocol.cpp`, `src/comm/PlcServer.h/.cpp`, `CMakeLists.txt`, `tests/test_protocols.cpp`, `tests/test_plcserver.cpp` (新增)
+- **修改类型**: 修改
+- **修改内容**: 客户端改值推送超 64 字分包; 基恩士客户端模式按 CR/LF 分行、大小写无关识别 RD/RDS/WR/WRS/CR/?K (原先远端发 CR/?K/小写指令缓冲永久卡住); registersChanged 回调只读原子推送开关, 「来自远端」按线程判断; 新增 `FrameStatus::Skip`, 帧间 CR/LF 静默跳过 (单独 CR 不再回 E1); 垃圾数据每次接收合并为一条并 1 秒限频。主站定时读回远端回复区仍未启用 (待用户决定)
+- **关联功能**: PLC 通信 (客户端模式 / 基恩士上位链路)
+
+- **修改文件**: `src/motion/Stage.h/.cpp`, `src/script/LuaEngine.cpp`, `scripts/lib/handshake.lua`, `scripts/lib/verify.lua`, `tests/test_stage.cpp`, `tests/test_lua.cpp`, `联调说明.md`
+- **修改类型**: 修改
+- **修改内容**: 正解失败拒绝移动并整体回滚 (轴值/间隙/随机序列/位姿); Lua 移动函数返回 true/false; handshake 目标不可达不回「移动完成」, 可选 `moveFailCode`; test_lua `runSync` 每次断开结果连接 (原先 ASan 报 stack-use-after-return)
+- **关联功能**: UVW 平台 / 视觉握手
+
 ## [2026-11-09]
 
 ### 08:15 - 拍屏标定失败防呆

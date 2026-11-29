@@ -123,16 +123,25 @@ void PickScene::stepConveyor(double dStepX, int nNewCount)
         const double dMargin = dRadius;
         int nMaxId = 0;
         std::vector<Product> vecKept;
-        for (Product& p : m_vecProducts) {
+        // 20261129 ZJH 删除越界产品后下标前移, 记录旧下标 → 新下标 (-1=已删除), 用于重算 m_arrHeldIndex
+        std::vector<int> vecOldToNew(m_vecProducts.size(), -1);
+        for (size_t i = 0; i < m_vecProducts.size(); ++i) {
+            Product& p = m_vecProducts[i];
             nMaxId = std::max(nMaxId, p.nId);
             if (p.bPicked || p.bPlaced) {
+                vecOldToNew[i] = static_cast<int>(vecKept.size());
                 vecKept.push_back(p);  // 已被吸起或已在料盘区的产品不受皮带移动影响
                 continue;
             }
             p.pose.dX += dStepX;
             if (p.pose.dX <= m_cfg.dFieldW - dMargin * 0.5) {
+                vecOldToNew[i] = static_cast<int>(vecKept.size());
                 vecKept.push_back(p);
             }
+        }
+        // 20261129 ZJH 被吸产品 bPicked=true 必然保留; 防御: 映射不到时视为空爪
+        for (int& nHeld : m_arrHeldIndex) {
+            nHeld = (nHeld >= 0 && nHeld < static_cast<int>(vecOldToNew.size())) ? vecOldToNew[nHeld] : -1;
         }
         // 在视野左侧入料区补入 nNewCount 个新产品
         const int nToAdd = std::clamp(nNewCount, 0, 20);

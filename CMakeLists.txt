@@ -84,7 +84,7 @@ add_custom_command(TARGET AlignSim POST_BUILD
 
 # 20261024 ZJH 单元测试 (Qt Test, 正式回归套件)
 enable_testing()
-foreach(testName test_protocols test_kinematics test_stage test_scenes test_lua test_board test_datamatrix)
+foreach(testName test_protocols test_kinematics test_stage test_scenes test_lua test_board test_datamatrix test_plcserver test_config)
     add_executable(${testName} tests/${testName}.cpp)
     target_link_libraries(${testName} PRIVATE alignsim_script Qt6::Test)
     add_test(NAME ${testName} COMMAND ${testName})
@@ -95,8 +95,18 @@ add_executable(test_minipanel tests/test_minipanel.cpp
 target_include_directories(test_minipanel PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(test_minipanel PRIVATE Qt6::Widgets Qt6::Test)
 add_test(NAME test_minipanel COMMAND test_minipanel)
+# 20261129 ZJH 视图固定比例测试 (界面类源码直接编入测试, 以 QT_SCALE_FACTOR=2 验证物理像素比例)
+add_executable(test_views tests/test_views.cpp src/gui/AlignView.h src/gui/AlignView.cpp)
+target_include_directories(test_views PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_views PRIVATE alignsim_core Qt6::Widgets Qt6::Test)
+add_test(NAME test_views COMMAND test_views)
 # 20261025 ZJH Lua 测试直接加载源码目录的脚本 (握手公共库)
 target_compile_definitions(test_lua PRIVATE ALIGNSIM_SCRIPTS_DIR="${CMAKE_SOURCE_DIR}/scripts")
 add_custom_command(TARGET test_lua POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${CMAKE_SOURCE_DIR}/third_party/lua/lib/ScriptRunner.dll" "$<TARGET_FILE_DIR:test_lua>")
+# 20261129 ZJH PlcServer 测试端到端跑 handshake.lua (客户端主站按需读回)
+target_compile_definitions(test_plcserver PRIVATE ALIGNSIM_SCRIPTS_DIR="${CMAKE_SOURCE_DIR}/scripts")
+add_custom_command(TARGET test_plcserver POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CMAKE_SOURCE_DIR}/third_party/lua/lib/ScriptRunner.dll" "$<TARGET_FILE_DIR:test_plcserver>")

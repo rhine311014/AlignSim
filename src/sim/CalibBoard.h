@@ -21,6 +21,7 @@
 #include <QPointF>
 #include <QSize>
 #include <QString>
+#include <QTransform>
 #include <vector>
 
 class QPainter;
@@ -61,6 +62,9 @@ QSize boardSizePx(const CalibBoardSpec& spec);
 // 20261109 ZJH 按屏幕物理像素铺满: 取能放下整板的最大整数格距; bGrowGrid 时再把列/行加到放得下的最大值;
 //   DM 码棋盘格再按 dmCodeSpacingFor 调码间距 (保证码数够). sizeScreenPx 为空时原样返回
 CalibBoardSpec fitToScreen(const CalibBoardSpec& spec, const QSize& sizeScreenPx, bool bGrowGrid);
+// 20261129 ZJH 全屏显示前的格距决策: bAutoFill 时同 fitToScreen (铺满); 否则保持用户格距/行列,
+//   只有整板放不下目标屏时才缩小格距 (不补行列, 结果格距 < 原格距, 调用方据此提示)
+CalibBoardSpec fitForFullScreen(const CalibBoardSpec& spec, const QSize& sizeScreenPx, bool bAutoFill, bool bGrowGrid);
 
 // 20261103 ZJH 特征点理论位置 (以格距为单位, 整板坐标含边距):
 //   棋盘格 = 内角点 (行优先); 圆点 = 圆心 (行优先)
@@ -95,6 +99,23 @@ inline constexpr int s_nMinDmCodes = 4;
 int dmCodeSpacingFor(const CalibBoardSpec& spec);
 // 20261103 ZJH 角点 (nX, nY) 处的码内容, 如 "80,90 V1 P2 MM"
 QString dmCodeText(const CalibBoardSpec& spec, int nX, int nY);
+
+// 20261129 ZJH 屏上模拟 3D 姿态 (针孔透视, 只供离线测算法, 不能用于真实相机内参标定)
+//   板平面绕 Y(偏航) → X(俯仰) → Z(横滚) 旋转后投影, 相机到板距离 = s_dPoseDistanceRatio × max(板宽, 板高),
+//   透视强度与板像素尺寸无关; 板内任一点的齐次 w ≥ 1 − √2/(2·比值) ≈ 0.65 > 0, 任意角度都不会翻折
+inline constexpr double s_dPoseDistanceRatio = 2.0;
+// 20261129 ZJH 姿态画布至少为板尺寸的倍数 (与旧版 1.24 倍静区一致) 及透视后四角离画布边的最小留白 (像素)
+inline constexpr double s_dPoseCanvasMinRatio = 1.24;
+inline constexpr int s_nPoseCanvasMarginPx = 8;
+// 20261129 ZJH 以 ptCenter 为中心的姿态变换 (sizeBoard 为该坐标系下整板尺寸, 板中心须在 ptCenter)
+QTransform poseTransform(const QSizeF& sizeBoard, const QPointF& ptCenter, double dPitchDeg, double dYawDeg, double dRollDeg);
+// 20261129 ZJH 整板四角变换后齐次 w 的最小值 (> 0 才不翻折; 用于自检)
+double poseMinW(const QSizeF& sizeBoard, double dPitchDeg, double dYawDeg, double dRollDeg);
+// 20261129 ZJH 带姿态导出的画布尺寸: 板中心在画布中心, 至少 s_dPoseCanvasMinRatio 倍板尺寸,
+//   且透视后四角包围盒离画布边 ≥ s_nPoseCanvasMarginPx
+QSize poseCanvasSize(const QSize& sizeBoardPx, double dPitchDeg, double dYawDeg, double dRollDeg);
+// 20261129 ZJH 渲染带 3D 姿态的整板 (姿态全 0 时等同 render)
+QImage renderWithPose(const CalibBoardSpec& spec, double dPixelPitchMm, double dPitchDeg, double dYawDeg, double dRollDeg);
 
 // 20261103 ZJH 图案显示名
 QString typeName(BoardType eType);

@@ -6,6 +6,7 @@
 
 #include <QFile>
 #include <QTemporaryDir>
+#include <array>
 #include <cmath>
 
 namespace {
@@ -259,6 +260,107 @@ private slots:
         QVERIFY(!strDesc.contains(QStringLiteral("警告")));
         spec.nCols = 4;  // 放不下码 → 警告
         QVERIFY(CalibBoard::describe(spec, 2.0).contains(QStringLiteral("警告")));
+    }
+
+    void fitForFullScreen()
+    {
+        // 20261129 ZJH 按目标 mm 设好的格距 (10×7, 50px → 600×450) 在 1920×1080 上放得下: 不铺满时原样保留
+        CalibBoardSpec spec;
+        spec.nPitchPx = 50;
+        CalibBoardSpec out = CalibBoard::fitForFullScreen(spec, QSize(1920, 1080), false, true);
+        QCOMPARE(out.nPitchPx, 50);
+        QCOMPARE(out.nCols, 10);
+        QCOMPARE(out.nRows, 7);
+        // 20261129 ZJH 铺满开启时行为同 fitToScreen
+        out = CalibBoard::fitForFullScreen(spec, QSize(1920, 1080), true, true);
+        QCOMPARE(out.nPitchPx, 120);
+        QCOMPARE(out.nCols, 14);
+        // 20261129 ZJH 不铺满但放不下 (200px → 2400×1800): 只缩格距到放得下, 行列不变
+        spec.nPitchPx = 200;
+        out = CalibBoard::fitForFullScreen(spec, QSize(1920, 1080), false, true);
+        QCOMPARE(out.nPitchPx, 120);
+        QCOMPARE(out.nCols, 10);
+        QCOMPARE(out.nRows, 7);
+        const QSize sizeBoard = CalibBoard::boardSizePx(out);
+        QVERIFY(sizeBoard.width() <= 1920 && sizeBoard.height() <= 1080);
+        // 20261129 ZJH 读不到屏幕尺寸时原样
+        QCOMPARE(CalibBoard::fitForFullScreen(spec, QSize(), false, true).nPitchPx, 200);
+    }
+
+    void poseTransformInCanvas()
+    {
+        // 20261129 ZJH 透视距离按板尺寸取: 小/中/大板在 ±60° 内任意组合, w > 0 且四角落在画布内
+        const QSize arrSizes[] = { QSize(480, 270), QSize(1900, 1069), QSize(3840, 2160), QSize(300, 1200) };
+        const double arrAngles[] = { -60.0, -30.0, 0.0, 22.0, 60.0 };
+        for (const QSize& sizeBoard : arrSizes) {
+            for (double dPitch : arrAngles) {
+                for (double dYaw : arrAngles) {
+                    for (double dRoll : arrAngles) {
+                        const double dMinW = CalibBoard::poseMinW(QSizeF(sizeBoard), dPitch, dYaw, dRoll);
+                        QVERIFY2(dMinW > 0.6, qPrintable(QStringLiteral("w=%1").arg(dMinW)));
+                        const QSize sizeCanvas = CalibBoard::poseCanvasSize(sizeBoard, dPitch, dYaw, dRoll);
+                        QVERIFY(sizeCanvas.width() >= std::ceil(sizeBoard.width() * 1.24));
+                        QVERIFY(sizeCanvas.height() >= std::ceil(sizeBoard.height() * 1.24));
+                        const QPointF ptC(sizeCanvas.width() * 0.5, sizeCanvas.height() * 0.5);
+                        const QTransform tr = CalibBoard::poseTransform(QSizeF(sizeBoard), ptC, dPitch, dYaw, dRoll);
+                        const double dX0 = ptC.x() - sizeBoard.width() * 0.5, dY0 = ptC.y() - sizeBoard.height() * 0.5;
+                        for (const QPointF& pt : { QPointF(dX0, dY0), QPointF(dX0 + sizeBoard.width(), dY0),
+                                                   QPointF(dX0, dY0 + sizeBoard.height()),
+                                                   QPointF(dX0 + sizeBoard.width(), dY0 + sizeBoard.height()) }) {
+                            const QPointF q = tr.map(pt);
+                            QVERIFY(q.x() >= 0.0 && q.x() <= sizeCanvas.width());
+                            QVERIFY(q.y() >= 0.0 && q.y() <= sizeCanvas.height());
+                        }
+                    }
+                }
+            }
+        }
+        // 20261129 ZJH 透视强度与板像素尺寸无关: 同一姿态下归一化角点位置相同
+        const QTransform trSmall = CalibBoard::poseTransform(QSizeF(480, 270), QPointF(0, 0), 18.0, -22.0, 8.0);
+        const QTransform trLarge = CalibBoard::poseTransform(QSizeF(3840, 2160), QPointF(0, 0), 18.0, -22.0, 8.0);
+        const QPointF ptS = trSmall.map(QPointF(240, 135)) / 480.0;
+        const QPointF ptL = trLarge.map(QPointF(1920, 1080)) / 3840.0;
+        QVERIFY(std::abs(ptS.x() - ptL.x()) < 1e-9 && std::abs(ptS.y() - ptL.y()) < 1e-9);
+        // 20261129 ZJH 姿态归零 = 恒等; 单轴偏航方向与 QTransform::rotate(YAxis) 一致 (正角 x>0 一侧靠近相机变大)
+        QVERIFY(CalibBoard::poseTransform(QSizeF(480, 270), QPointF(10, 20), 0, 0, 0).isIdentity());
+        const QTransform trYaw = CalibBoard::poseTransform(QSizeF(480, 270), QPointF(0, 0), 0.0, 22.0, 0.0);
+        QTransform trQt;
+        trQt.rotate(22.0, Qt::YAxis);
+        const QPointF ptRight = trYaw.map(QPointF(240, 135));
+        const QPointF ptRightQt = trQt.map(QPointF(240, 135));
+        QVERIFY(ptRight.x() > 240.0 && ptRightQt.x() > 240.0);
+        QVERIFY(std::abs(ptRight.x() - ptRightQt.x()) < 5.0);  // 距离 960 vs 1024, 小板效果基本不变
+    }
+
+    void renderWithPoseNotCropped()
+    {
+        // 20261129 ZJH 大板 + 大角度导出: 画布边缘 2px 内全是背景 (板没被裁), 姿态全 0 时与 render 相同
+        CalibBoardSpec spec;
+        spec.nCols = 14;
+        spec.nRows = 7;
+        spec.nPitchPx = 120;  // 1920×1080 大板
+        const QImage imgFlat = CalibBoard::renderWithPose(spec, 0.25, 0.0, 0.0, 0.0);
+        QCOMPARE(imgFlat, CalibBoard::render(spec, 0.25));
+        for (const auto& pose : { std::array<double, 3>{ 0.0, 60.0, 0.0 }, std::array<double, 3>{ -60.0, 0.0, 45.0 },
+                                  std::array<double, 3>{ 30.0, -30.0, 15.0 } }) {
+            const QImage img = CalibBoard::renderWithPose(spec, 0.25, pose[0], pose[1], pose[2]);
+            QCOMPARE(img.dotsPerMeterX(), imgFlat.dotsPerMeterX());
+            int nDarkOnEdge = 0;
+            int nDarkTotal = 0;
+            for (int y = 0; y < img.height(); ++y) {
+                const uchar* pLine = img.constScanLine(y);
+                for (int x = 0; x < img.width(); ++x) {
+                    if (pLine[x] < 128) {
+                        ++nDarkTotal;
+                        if (x < 2 || y < 2 || x >= img.width() - 2 || y >= img.height() - 2) {
+                            ++nDarkOnEdge;
+                        }
+                    }
+                }
+            }
+            QCOMPARE(nDarkOnEdge, 0);
+            QVERIFY(nDarkTotal > img.width() * img.height() / 20);  // 板确实画上了 (翻折时几乎全白)
+        }
     }
 };
 

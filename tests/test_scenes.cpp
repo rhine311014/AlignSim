@@ -296,6 +296,87 @@ private slots:
         QVERIFY(!scene.isHolding(1));
         QVERIFY(!scene.isHolding(2));
     }
+
+    void pick_conveyorKeepsHeldIndex()
+    {
+        // 20261129 ZJH 皮带步进删掉越过视野的空闲产品后下标前移, 被吸产品必须仍跟随吸嘴、能放下, 爪能再次拾取
+        Stage head(QStringLiteral("pick"));
+        PickScene scene(&head);  // 视野 600x400
+        PickSceneConfig cfg;
+        cfg.nCount = 3;
+        cfg.bRandomFlip = false;
+        cfg.bDualGripper = true;
+        cfg.dNozzle1OffX = -30.0;
+        cfg.dNozzle2OffX = 30.0;
+        scene.setConfig(cfg);
+        scene.spawnProducts(3, 7);
+        QVERIFY(scene.setProductPose(0, Pose{ 590.0, 200.0, 0.0 }));  // 下标 0: 步进后越过视野被删
+        QVERIFY(scene.setProductPose(1, Pose{ 100.0, 100.0, 0.0 }));  // 下标 1: 被 2号爪吸着
+        QVERIFY(scene.setProductPose(2, Pose{ 300.0, 300.0, 0.0 }));  // 下标 2: 被 1号爪吸着
+        head.movePoseAbs(scene.headPoseForNozzleTarget(2, Pose{ 100.0, 100.0, 0.0 }));
+        const PickResult r2 = scene.pick(2);
+        QVERIFY(r2.bHit);
+        QCOMPARE(r2.nProductId, 2);
+        head.movePoseAbs(scene.headPoseForNozzleTarget(1, Pose{ 300.0, 300.0, 0.0 }));
+        const PickResult r1 = scene.pick(1);
+        QVERIFY(r1.bHit);
+        QCOMPARE(r1.nProductId, 3);
+
+        scene.stepConveyor(140.0, 1);  // 删除产品 1, 补入 1 个新产品
+        std::vector<Product> vecNow = scene.products();
+        QCOMPARE(static_cast<int>(vecNow.size()), 3);
+        QVERIFY(scene.isHolding(1));
+        QVERIFY(scene.isHolding(2));
+        // 20261129 ZJH 被吸产品随拾取头移动; 新补产品不被当作吸着
+        head.movePoseAbs(Pose{ 200.0, 50.0, 0.0 });
+        vecNow = scene.products();
+        const Pose poseN1 = scene.nozzlePose(1);
+        const Pose poseN2 = scene.nozzlePose(2);
+        int nHeldSeen = 0;
+        for (const Product& p : vecNow) {
+            if (p.nId == 3) {
+                QVERIFY(p.bPicked);
+                QVERIFY(std::abs(p.pose.dX - poseN1.dX) < 1e-9);
+                QVERIFY(std::abs(p.pose.dY - poseN1.dY) < 1e-9);
+                ++nHeldSeen;
+            } else if (p.nId == 2) {
+                QVERIFY(p.bPicked);
+                QVERIFY(std::abs(p.pose.dX - poseN2.dX) < 1e-9);
+                QVERIFY(std::abs(p.pose.dY - poseN2.dY) < 1e-9);
+                ++nHeldSeen;
+            } else {
+                QCOMPARE(p.nId, 4);
+                QVERIFY(!p.bPicked);
+            }
+        }
+        QCOMPARE(nHeldSeen, 2);
+        // 20261129 ZJH 放下 1号爪后, 产品 3 固化在 1号爪位置; 1号爪可再次拾取
+        QVERIFY(scene.place(1));
+        QVERIFY(!scene.isHolding(1));
+        QVERIFY(scene.isHolding(2));
+        for (const Product& p : scene.products()) {
+            if (p.nId == 3) {
+                QVERIFY(!p.bPicked);
+                QVERIFY(p.bPlaced);
+                QVERIFY(std::abs(p.pose.dX - poseN1.dX) < 1e-9);
+            }
+        }
+        QVERIFY(scene.place(2));
+        QVERIFY(!scene.isHolding(0));
+
+        // 20261129 ZJH 被吸产品全部越界的情况: 只剩被吸产品时步进, 下标仍正确
+        scene.spawnProducts(2, 3);
+        QVERIFY(scene.setProductPose(0, Pose{ 590.0, 200.0, 0.0 }));
+        QVERIFY(scene.setProductPose(1, Pose{ 100.0, 100.0, 0.0 }));
+        head.movePoseAbs(scene.headPoseForNozzleTarget(1, Pose{ 100.0, 100.0, 0.0 }));
+        QVERIFY(scene.pick(1).bHit);
+        scene.stepConveyor(140.0, 0);
+        vecNow = scene.products();
+        QCOMPARE(static_cast<int>(vecNow.size()), 1);
+        QCOMPARE(vecNow[0].nId, 2);
+        QVERIFY(scene.isHolding(1));
+        QVERIFY(scene.place(1));
+    }
 };
 
 QTEST_APPLESS_MAIN(TestScenes)

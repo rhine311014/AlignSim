@@ -49,7 +49,7 @@ struct PickSceneConfig {
 // 偏移不为 0 时, 视觉做旋转标定才能求出旋转中心 (Mark 在旋转轴上转动不会移动)
 struct PickDisplay {
     bool bFixedScale = false;     // 固定比例 (拍屏标定必须开启)
-    double dPxPerMm = 1.5;        // 固定比例: 屏幕像素/mm
+    double dPxPerMm = 1.5;        // 固定比例: 物理屏幕像素/mm (20261129 ZJH 不随 Windows 缩放变, 绘制时除以 DPR)
     bool bYDown = false;          // 世界 Y 轴朝下显示
     bool bShowStage = true;       // 20261026 ZJH 是否显示拾取头(平台/吸嘴十字与双爪横梁)
     bool bShowCalibMark = false;  // 显示拾取头标定 Mark

@@ -140,7 +140,16 @@ IPlcProtocol::FrameStatus KeyenceLinkProtocol::extractFrame(const QByteArray& ba
         return FrameStatus::Incomplete;
     }
     // 20261024 ZJH 客户端用 CRLF 结尾时, 上一帧之后会残留 LF; 开头的空白字符逐个丢弃
-    if (baBuffer[0] == '\n' || baBuffer[0] == '\0') {
+    // 20261129 ZJH 行首连续 CR/LF (残留 LF、空行) 是帧间分隔, 静默跳过 (原先当垃圾记红字, 单独的 CR 还会被当空指令回 E1)
+    if (baBuffer[0] == '\r' || baBuffer[0] == '\n') {
+        int nSkip = 1;
+        while (nSkip < baBuffer.size() && (baBuffer[nSkip] == '\r' || baBuffer[nSkip] == '\n')) {
+            ++nSkip;
+        }
+        nLen = nSkip;
+        return FrameStatus::Skip;
+    }
+    if (baBuffer[0] == '\0') {
         nLen = 1;
         return FrameStatus::Garbage;
     }

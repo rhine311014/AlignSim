@@ -179,8 +179,13 @@ private slots:
         QCOMPARE(pro.extractFrame("RD DM1", nLen), IPlcProtocol::FrameStatus::Incomplete);
         QCOMPARE(pro.extractFrame("RD DM1\rRD DM2\r", nLen), IPlcProtocol::FrameStatus::Complete);
         QCOMPARE(nLen, 7);
-        // 20261024 ZJH 客户端发 CRLF 时, 下一帧开头残留的 LF 当垃圾丢弃
-        QCOMPARE(pro.extractFrame("\nRD DM2\r", nLen), IPlcProtocol::FrameStatus::Garbage);
+        // 20261024 ZJH 客户端发 CRLF 时, 下一帧开头残留的 LF 丢弃
+        // 20261129 ZJH 帧间 CR/LF 静默跳过 (Skip, 不记垃圾日志); 连续空行一次跳完; NUL 仍算垃圾
+        QCOMPARE(pro.extractFrame("\nRD DM2\r", nLen), IPlcProtocol::FrameStatus::Skip);
+        QCOMPARE(nLen, 1);
+        QCOMPARE(pro.extractFrame("\r\n\r\nRD DM2\r", nLen), IPlcProtocol::FrameStatus::Skip);
+        QCOMPARE(nLen, 4);
+        QCOMPARE(pro.extractFrame(QByteArray("\0RD", 3), nLen), IPlcProtocol::FrameStatus::Garbage);
         QCOMPARE(nLen, 1);
     }
 

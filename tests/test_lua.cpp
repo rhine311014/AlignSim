@@ -51,12 +51,15 @@ private:
     {
         bool bOk = false;
         QString strFinishErr;
-        QObject::connect(&fx.engine, &LuaEngine::scriptFinished, &fx.engine,
+        // 20261129 ZJH 连接只在本次调用内有效: 同一 Fixture 多次 runSync 时, 旧连接的 lambda 会写已返回的栈变量 (ASan 报 stack-use-after-return)
+        const QMetaObject::Connection conn = QObject::connect(&fx.engine, &LuaEngine::scriptFinished, &fx.engine,
                          [&](const QString&, bool b, const QString& e) { bOk = b; strFinishErr = e; }, Qt::DirectConnection);
         if (!fx.engine.start(QStringLiteral("t"), strCode, strErr)) {
+            QObject::disconnect(conn);
             return false;
         }
         fx.engine.waitForDone(nTimeoutMs);
+        QObject::disconnect(conn);
         strErr = strFinishErr;
         return bOk;
     }
@@ -232,6 +235,127 @@ private slots:
                                 "assert(not ok and msg:find('超时'), msg)\n", strErr));
         QVERIFY(fx.engine.waitForDone(3000));
         QVERIFY2(bFinishedOk, qPrintable(strFinishErr));
+    }
+
+    void moveRejectedWhenUnreachable()
+    {
+        // 20261129 ZJH UVW 目标超出可达范围: 移动函数返回 false, 平台不动; 正常目标返回 true
+        Fixture fx;
+        StageGeometry geo;
+        geo.eType = StageType::UVW;
+        fx.alignStage.setGeometry(geo);
+        fx.bank.setInt32(10, 100000);   // 100mm (单位 10^-3)
+        fx.bank.setInt32(12, -100000);
+        fx.bank.setInt32(14, 100000);
+        QString strErr;
+        QVERIFY2(runSync(fx, "assert(MoveTo(1, -1, 1) == true)\n"
+                             "assert(MoveTo(100, -100, 100) == false)\n"
+                             "assert(MoveAbsInt32('D10', 'D12', 'D14') == false)\n"
+                             "assert(MoveBy(99, -101, 99) == false)\n"
+                             "assert(MovePoseBy(0.5, 0, 0) == true)\n"
+                             "local a1 = GetAxes()\n"
+                             "SetFloat('D400', a1)\n", strErr), qPrintable(strErr));
+        QVERIFY(std::abs(fx.bank.getFloat(400)) < 5.0f);  // 失败的移动都没生效 (平台仍在 1mm 附近)
+        QVERIFY(fx.alignStage.isPoseValid());
+    }
+
+    void handshakeMoveFailed()
+    {
+        // 20261129 ZJH 视觉下发不可达目标: 不回"移动完成", run 返回 false + 原因;
+        //   默认回异常码 9999 (写指令码、参数1=0、保持触发); 脚本可改码; moveFailCode = false 恢复旧行为 (不回码, 清触发让视觉超时)
+        Fixture fx;
+        StageGeometry geo;
+        geo.eType = StageType::UVW;
+        fx.alignStage.setGeometry(geo);
+        bool bFinishedOk = false;
+        QString strFinishErr;
+        const QMetaObject::Connection conn = connect(&fx.engine, &LuaEngine::scriptFinished, &fx.engine,
+                [&](const QString&, bool b, const QString& e) { bFinishedOk = b; strFinishErr = e; }, Qt::DirectConnection);
+        auto replyUnreachable = [&fx] {
+            fx.bank.setInt32(154, 100000);
+            fx.bank.setInt32(156, -100000);
+            fx.bank.setInt32(158, 100000);
+            fx.bank.setInt32(152, 101);
+            fx.bank.setInt32(150, 1);
+        };
+        // 20261129 ZJH 跑一轮不可达握手, 返回后检查指令码/参数1/触发
+        auto runUnreachable = [&](const QString& strName, const QByteArray& baOpt, const QByteArray& baPre = QByteArray()) {
+            fx.bank.setInt32(150, 0);
+            fx.bank.setInt32(102, 0);
+            fx.bank.setInt32(104, 7);
+            QString strErr;
+            if (!fx.engine.start(strName,
+                                 "local hs = require('handshake')\n" + baPre +
+                                 "local ok, n, msg = hs.run{ cmd = 10" + baOpt + " }\n"
+                                 "SetInt32('D400', ok and 1 or 0)\n"
+                                 "assert(not ok and msg:find('移动失败'), msg)\n", strErr)) {
+                return false;
+            }
+            if (!waitFor([&] { return fx.bank.getInt32(100) == 1 && fx.bank.getInt32(102) == 10; })) {
+                return false;
+            }
+            replyUnreachable();
+            return fx.engine.waitForDone(3000);
+        };
+        // 20261129 ZJH 1. 默认: 回 9999, 参数1=0, 保持触发
+        QVERIFY(runUnreachable(QStringLiteral("default"), ""));
+        QVERIFY2(bFinishedOk, qPrintable(strFinishErr));
+        QCOMPARE(fx.bank.getInt32(400), 0);
+        QCOMPARE(fx.bank.getInt32(102), 9999);
+        QCOMPARE(fx.bank.getInt32(104), 0);
+        QCOMPARE(fx.bank.getInt32(100), 1);
+        QCOMPARE(fx.alignStage.axes().dA1, 0.0);
+        // 20261129 ZJH 2. 脚本指定异常码
+        QVERIFY(runUnreachable(QStringLiteral("code"), ", moveFailCode = 199"));
+        QVERIFY2(bFinishedOk, qPrintable(strFinishErr));
+        QCOMPARE(fx.bank.getInt32(102), 199);
+        QCOMPARE(fx.bank.getInt32(104), 0);
+        QCOMPARE(fx.bank.getInt32(100), 1);
+        // 20261129 ZJH 3. moveFailCode = false: 旧行为, 不回码 (指令码仍为 10, 没有回"移动完成" 101), 清触发
+        QVERIFY(runUnreachable(QStringLiteral("off"), ", moveFailCode = false"));
+        QVERIFY2(bFinishedOk, qPrintable(strFinishErr));
+        QCOMPARE(fx.bank.getInt32(102), 10);
+        QCOMPARE(fx.bank.getInt32(100), 0);
+        // 20261129 ZJH 4. 改模块默认值 hs.MOVE_FAIL_CODE = false: 本脚本内所有 run 都不回码
+        QVERIFY(runUnreachable(QStringLiteral("moduleoff"), "", "assert(hs.MOVE_FAIL_CODE == 9999)\nhs.MOVE_FAIL_CODE = false\n"));
+        QVERIFY2(bFinishedOk, qPrintable(strFinishErr));
+        QCOMPARE(fx.bank.getInt32(102), 10);
+        QCOMPARE(fx.bank.getInt32(100), 0);
+        QObject::disconnect(conn);
+    }
+
+    void setPlcReadBackArgs()
+    {
+        // 20261129 ZJH SetPlcReadBack: 没有通信对象时返回 false (服务端/测试环境照常跑); 参数非法明确报错
+        Fixture fx;
+        QString strErr;
+        QVERIFY2(runSync(fx, "assert(SetPlcReadBack('D100', 'D150', { 'D150', 'D152', 'D154', 'D156', 'D158' }, 10, 30000) == false)\n",
+                         strErr), qPrintable(strErr));
+        // 20261129 ZJH 回复区跨度超过 64 字
+        QVERIFY(!runSync(fx, "SetPlcReadBack('D100', 'D150', { 'D150', 'D300' }, 10, 30000)\n", strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("SetPlcReadBack")), qPrintable(strErr));
+        // 20261129 ZJH 回复触发本身算进回复区 (D140 + D150~D153 → D140×14, 合法)
+        QVERIFY2(runSync(fx, "assert(SetPlcReadBack('D100', 'D140', { 'D150', 'D152' }, 10, 30000) == false)\n", strErr),
+                 qPrintable(strErr));
+        // 20261129 ZJH 寄存器地址不认识
+        QVERIFY(!runSync(fx, "SetPlcReadBack('X100', 'D150', { 'D150' }, 10, 30000)\n", strErr));
+        QVERIFY(!runSync(fx, "SetPlcReadBack('D100', 'D150', { 'Y2' }, 10, 30000)\n", strErr));
+        // 20261129 ZJH 周期/超时非正
+        QVERIFY(!runSync(fx, "SetPlcReadBack('D100', 'D150', { 'D150' }, 0, 30000)\n", strErr));
+        QVERIFY(!runSync(fx, "SetPlcReadBack('D100', 'D150', { 'D150' }, 10, -1)\n", strErr));
+        QVERIFY(!runSync(fx, "SetPlcReadBack('D100', 'D150', {}, 10, 30000)\n", strErr));
+    }
+
+    void handshakeMoveFailCodeInvalid()
+    {
+        // 20261129 ZJH moveFailCode 不是数字也不是 false: 明确报错 (不认识的输入不能悄悄按默认处理)
+        Fixture fx;
+        QString strErr;
+        QVERIFY(!runSync(fx, "local hs = require('handshake')\nhs.run{ cmd = 10, moveFailCode = 'x', timeoutMs = 10 }\n", strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("moveFailCode")), qPrintable(strErr));
+        QVERIFY(!runSync(fx, "local hs = require('handshake')\nhs.run{ cmd = 10, moveFailCode = true, timeoutMs = 10 }\n", strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("moveFailCode")), qPrintable(strErr));
+        QCOMPARE(fx.bank.getInt32(100), 0);  // 参数错误时不置触发
     }
 
     void verifyIdealNoError()

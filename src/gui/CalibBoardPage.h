@@ -55,10 +55,12 @@ public:
     explicit CalibBoardPage(QWidget* pParent = nullptr);
 
     // 20261103 ZJH 配置读写 (dPixelPitchMm ≤ 0 表示使用系统读数)
-    void setSettings(const CalibBoardSpec& spec, double dPixelPitchMm, double dPrintPitchMm);
+    // 20261129 ZJH bFullScreenAutoFit: 全屏前是否自动铺满 (false 时保留用户格距, 放不下才缩小)
+    void setSettings(const CalibBoardSpec& spec, double dPixelPitchMm, double dPrintPitchMm, bool bFullScreenAutoFit = true);
     CalibBoardSpec spec() const;
     double pixelPitchSetting() const;  // 用户填写的点距 (0 = 未覆盖)
     double printPitchMm() const;
+    bool fullScreenAutoFit() const;    // 20261129 ZJH 「全屏自动铺满」是否勾选
 
 private slots:
     void onParamsChanged();      // 任一参数变化 → 重新渲染预览与说明
@@ -80,6 +82,7 @@ private:
     void refreshScreens();                // 刷新显示器列表
     void stepPose(int nDelta);            // 20261108 ZJH 姿态预设循环前进/后退 nDelta 张 (按钮、轮播、全屏方向键共用)
     void followScreen(QScreen* pScreen);  // 20261109 ZJH 全屏窗口换屏: 目标显示器跟随并按新屏重新铺满
+    bool fitForFullScreen();              // 20261129 ZJH 全屏前格距决策; 返回 true = 因放不下缩小了格距 (说明在 m_strFitNotice)
     QImage renderBoardWithPose(const CalibBoardSpec& board, double dPitchMm,
                                double dPitchDeg, double dYawDeg, double dRollDeg) const;
 
@@ -94,6 +97,8 @@ private:
     QSpinBox* m_pSpinMargin = nullptr;
     QCheckBox* m_pChkInvert = nullptr;
     QCheckBox* m_pChkFitGrow = nullptr;           // 20261109 ZJH 铺满时自动补行列 (两个方向都尽量占满屏)
+    QCheckBox* m_pChkFullFit = nullptr;           // 20261129 ZJH 全屏前自动铺满 (换算目标 mm 时自动取消)
+    QString m_strFitNotice;                       // 20261129 ZJH 铺满/缩小格距的说明 (信息栏橙字)
     QDoubleSpinBox* m_pSpinPitchDeg = nullptr;    // 20261106 ZJH 3D 俯仰角 Pitch (°)
     QDoubleSpinBox* m_pSpinYawDeg = nullptr;      // 20261106 ZJH 3D 偏航角 Yaw (°)
     QDoubleSpinBox* m_pSpinRollDeg = nullptr;     // 20261106 ZJH 3D 滚转角 Roll (°)

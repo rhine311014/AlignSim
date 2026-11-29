@@ -32,6 +32,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenuBar>
+#include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScrollArea>
@@ -213,6 +214,9 @@ MainWindow::MainWindow(QWidget* pParent)
     // 20261024 ZJH 先读配置 (失败用默认值), 再创建核心对象
     QString strErr;
     const bool bLoaded = AppConfig::load(AppConfig::defaultPath(), m_settings, strErr);
+    if (!bLoaded) {
+        m_settings.bPxPerMmPhysical = true;  // 20261129 ZJH 首次运行或配置损坏: 用的是新版默认值, 不算旧配置
+    }
 
     m_pBank = new RegisterBank(this);
     m_pAlignStage = new Stage(QStringLiteral("align"), this);
@@ -223,7 +227,8 @@ MainWindow::MainWindow(QWidget* pParent)
     // 20261025 ZJH 脚本可 require scripts 下的模块; 标定记录写到 <exe目录>/logs
     m_pEngine = new LuaEngine(LuaContext{ m_pBank, m_pAlignStage, m_pPickStage, m_pAlignScene, m_pPickScene,
                                           ScriptPage::scriptDir(),
-                                          QCoreApplication::applicationDirPath() + QStringLiteral("/logs") }, this);
+                                          QCoreApplication::applicationDirPath() + QStringLiteral("/logs"),
+                                          m_pServer }, this);  // 20261129 ZJH 脚本可设置客户端读回参数 (SetPlcReadBack)
 
     applySettingsToCore();
     m_pPickScene->spawnProducts();  // 启动即摆放一批产品
@@ -235,10 +240,43 @@ MainWindow::MainWindow(QWidget* pParent)
     } else if (!strErr.isEmpty()) {
         appendLog(strErr + QStringLiteral(" —— 已使用默认配置"), true);
     }
+    // 20261129 ZJH 客户端主站按需读回参数 (配置文件 comm.readBack; 非法时 PlcServer 记红色日志并保持默认)
+    m_pServer->setClientReadBack(m_settings.clientReadBack);
     // 20261024 ZJH 自动开始监听
     if (m_settings.bAutoStart) {
         onToggleServer();
     }
+    // 20261129 ZJH 窗口显示后再判断缩放 (此时才知道窗口所在屏的 DPR)
+    QTimer::singleShot(0, this, &MainWindow::checkDprMigration);
+}
+
+void MainWindow::checkDprMigration()
+{
+    const AppConfig::DprMigrationAdvice advice = AppConfig::dprMigrationAdvice(
+        m_settings.bPxPerMmPhysical, devicePixelRatioF(), m_pAlignScene->display().dPxPerMm, m_pPickScene->display().dPxPerMm);
+    if (advice.bMarkNow) {
+        m_settings.bPxPerMmPhysical = true;  // 100% 缩放: 新旧口径一致, 直接写标记
+        onSaveConfig();
+        return;
+    }
+    if (!advice.bPrompt) {
+        return;
+    }
+    const QString strText = AppConfig::dprMigrationText(advice);
+    appendLog(QStringLiteral("旧版配置 + 显示缩放 %1%: px/mm 现按物理像素, 旧现场需改为 旧值 × %2 (对位建议 %3, 拾取建议 %4)")
+                  .arg(advice.dDpr * 100.0, 0, 'f', 0).arg(advice.dDpr).arg(advice.dAlignNew, 0, 'f', 3).arg(advice.dPickNew, 0, 'f', 3), true);
+    // 20261129 ZJH 非阻塞弹框 (不挡 --run/--grab 等自动化); 点「知道了」(或 Esc/关闭) 后写标记并保存, 不再提示; 不改 px/mm
+    auto* pBox = new QMessageBox(QMessageBox::Information, QStringLiteral("px/mm 改按物理像素"), strText, QMessageBox::NoButton, this);
+    pBox->setAttribute(Qt::WA_DeleteOnClose);
+    pBox->setWindowModality(Qt::WindowModal);
+    QPushButton* pOk = pBox->addButton(QStringLiteral("知道了"), QMessageBox::AcceptRole);
+    pOk->setToolTip(QStringLiteral("确认已了解; 以后启动不再提示 (px/mm 不会被自动修改)"));
+    pBox->setEscapeButton(pOk);
+    connect(pBox, &QMessageBox::finished, this, [this] {
+        m_settings.bPxPerMmPhysical = true;
+        onSaveConfig();
+    });
+    pBox->open();
 }
 
 MainWindow::~MainWindow()
@@ -335,6 +373,7 @@ void MainWindow::collectSettingsFromCore()
     m_settings.calibBoard = m_pBoardPage->spec();  // 20261103 ZJH 标定板参数
     m_settings.dBoardPixelPitchMm = m_pBoardPage->pixelPitchSetting();
     m_settings.dBoardPrintPitchMm = m_pBoardPage->printPitchMm();
+    m_settings.bBoardFullScreenAutoFit = m_pBoardPage->fullScreenAutoFit();  // 20261129 ZJH
     // 20261108 ZJH 小窗: 常用脚本 / 置顶 / 热键; 位置只在小窗显示过后更新
     m_settings.lstMiniFavorites = m_pMini->favorites();
     m_settings.bMiniStayOnTop = m_pMini->stayOnTop();
@@ -386,10 +425,13 @@ void MainWindow::buildUi()
     m_pSpinPort->setValue(m_settings.nPort);
     m_pBtnServer = new QPushButton(pCommCard);
     m_pBtnServer->setProperty("primary", true);
-    m_pChkMasterPoll = new QCheckBox(QStringLiteral("改值自动写远端"), pCommCard);
+    m_pChkMasterPoll = new QCheckBox(QStringLiteral("改值写远端 + 读回"), pCommCard);
     m_pChkMasterPoll->setChecked(m_settings.bClientMasterPoll);
     m_pChkMasterPoll->setVisible(m_settings.bClientMode);
-    m_pChkMasterPoll->setToolTip(QStringLiteral("客户端模式下勾选后: 仅当本机寄存器值被修改时单次写入远端(无后台轮询心跳); 同时始终支持响应远端主动发来的读写指令"));
+    // 20261129 ZJH 增加按需读回说明
+    m_pChkMasterPoll->setToolTip(QStringLiteral("客户端模式下勾选后: 本机寄存器被修改时写入远端 (无后台轮询心跳); "
+                                                "置触发 D100 后每 10ms 读回远端回复区 D150~D159, 读到回复触发 D150 非 0 或 30 秒超时即停 "
+                                                "(握手脚本按自身地址设置, 其余见配置文件 comm.readBack; 连续两次读到相同内容才算收到); 同时始终响应远端主动发来的读写指令"));
     m_pLabelServer = new QLabel(pCommCard);
     m_pChkYDown = new QCheckBox(QStringLiteral("视图 Y 轴朝下"), pCommCard);
     m_pChkYDown->setChecked(m_settings.bViewYDown);
@@ -448,7 +490,8 @@ void MainWindow::buildUi()
     pTabs->addTab(pStageScroll, QStringLiteral("运动平台配置"));
     // 20261103 ZJH 相机内参标定板
     m_pBoardPage = new CalibBoardPage(pTabs);
-    m_pBoardPage->setSettings(m_settings.calibBoard, m_settings.dBoardPixelPitchMm, m_settings.dBoardPrintPitchMm);
+    m_pBoardPage->setSettings(m_settings.calibBoard, m_settings.dBoardPixelPitchMm, m_settings.dBoardPrintPitchMm,
+                              m_settings.bBoardFullScreenAutoFit);
     pTabs->addTab(m_pBoardPage, QStringLiteral("内参标定板"));
 
     auto* pLogHost = new QFrame(pSplitter);

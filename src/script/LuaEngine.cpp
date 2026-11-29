@@ -3,6 +3,7 @@
 //       所以各包装函数里, 在可能报错的调用点之前不持有 QString/vector 等非平凡对象
 #include "script/LuaEngine.h"
 
+#include "comm/PlcServer.h"
 #include "core/RegisterBank.h"
 #include "motion/Stage.h"
 #include "sim/AlignScene.h"
@@ -17,6 +18,7 @@
 #include <QMutexLocker>
 #include <QRunnable>
 #include <QThread>
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -34,6 +36,7 @@ struct TaskState {
     QString strName;                         // 脚本名
     CalibRecorder recorder;                  // 本脚本的标定记录 (脚本结束时析构自动关闭)
     CalibRecorder report;                    // 本脚本的通用 CSV 报告 (CsvBegin/CsvRow/CsvEnd)
+    bool bReadBackOverridden = false;        // 20261129 ZJH 本脚本调过 SetPlcReadBack (结束时恢复配置参数)
 };
 
 // 20261024 ZJH 从注册表取任务状态
@@ -157,6 +160,64 @@ int luaIsLoopValid(lua_State* L)
 }
 
 // 20261026 ZJH 单调毫秒计时 (不受系统改时间影响), 脚本做超时判断用: 按真实耗时而不是 sleep 次数累加
+// ---------------- 通信 ----------------
+// 20261129 ZJH SetPlcReadBack(触发, 回复触发, {回复区寄存器...}, 周期ms, 超时ms) → true=已交给通信对象, false=没有通信对象
+//   回复区 = 各寄存器按 Int32 (占 2 字) 覆盖的最小连续区间; 参数非法时报错 (不能悄悄用默认值)
+//   本函数在 Lua 线程执行: 只调用 PlcServer 的排队接口, 不直接改它的成员
+int luaSetPlcReadBack(lua_State* L)
+{
+    const int nTrig = checkAddr(L, 1);
+    const int nAnsTrig = checkAddr(L, 2);
+    luaL_checktype(L, 3, LUA_TTABLE);
+    const lua_Integer nPollMs = luaL_checkinteger(L, 4);
+    const lua_Integer nTimeoutMs = luaL_checkinteger(L, 5);
+    const lua_Integer nRegs = luaL_len(L, 3);
+    if (nRegs <= 0) {
+        luaL_error(L, "SetPlcReadBack: 回复区寄存器表为空");
+    }
+    int nMin = nAnsTrig;
+    int nMax = nAnsTrig + 2;  // 开区间末尾
+    for (lua_Integer i = 1; i <= nRegs; ++i) {
+        lua_rawgeti(L, 3, i);
+        const int nAddr = checkAddr(L, lua_gettop(L));
+        lua_pop(L, 1);
+        nMin = std::min(nMin, nAddr);
+        nMax = std::max(nMax, nAddr + 2);
+    }
+    if (nPollMs <= 0 || nTimeoutMs <= 0 || nPollMs > 60000 || nTimeoutMs > 3600000) {
+        luaL_error(L, "SetPlcReadBack: 周期 %d ms / 超时 %d ms 须为正 (周期 ≤ 60000, 超时 ≤ 3600000)",
+                   static_cast<int>(nPollMs), static_cast<int>(nTimeoutMs));
+    }
+    ClientReadBackConfig cfg;  // 平凡类型, longjmp 安全
+    cfg.nTrigAddr = nTrig;
+    cfg.nReplyAddr = nMin;
+    cfg.nReplyCount = nMax - nMin;
+    cfg.nAnsTrigAddr = nAnsTrig;
+    cfg.nIntervalMs = static_cast<int>(nPollMs);
+    cfg.nTimeoutMs = static_cast<int>(nTimeoutMs);
+    char szWhy[256] = { 0 };
+    bool bValid = true;
+    {
+        QString strWhy;  // 作用域内析构后才可能 luaL_error
+        bValid = PlcServer::validateReadBack(cfg, &strWhy);
+        if (!bValid) {
+            qstrncpy(szWhy, strWhy.toUtf8().constData(), sizeof(szWhy));
+        }
+    }
+    if (!bValid) {
+        luaL_error(L, "SetPlcReadBack: %s", szWhy);
+    }
+    TaskState* pTask = taskOf(L);
+    if (!pTask->ctx.pServer) {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    pTask->bReadBackOverridden = true;
+    pTask->ctx.pServer->requestReadBackOverride(cfg);
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
 int luaTickMs(lua_State* L)
 {
     const auto nMs = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -258,7 +319,8 @@ void sleepInterruptible(lua_State* L, double dMs)
 
 // 20261025 ZJH 带运动耗时的移动 (误差模型开启且设置了速度时插补移动, 到位后等整定时间; 否则瞬间到位)
 // 插补步长约 20ms, 视觉若在运动中拍照会看到中间位置 —— 与真机一致
-void moveTimed(lua_State* L, Stage* pStage, const AxisValues& target)
+// 20261129 ZJH 返回 false = 某一步正解失败 (UVW 超出可达范围): 平台停在最后一个有效位置, 不等整定, 由脚本据此报异常
+bool moveTimed(lua_State* L, Stage* pStage, const AxisValues& target)
 {
     const StageErrorModel err = pStage->errorModel();
     const AxisValues start = pStage->axes();
@@ -275,8 +337,10 @@ void moveTimed(lua_State* L, Stage* pStage, const AxisValues& target)
     const int nSteps = std::max(1, static_cast<int>(std::ceil(dDurationMs / 20.0)));  // 插补步数
     for (int k = 1; k <= nSteps; ++k) {  // 逐步插补 (nSteps=1 即瞬间到位)
         const double dFrac = static_cast<double>(k) / nSteps;
-        pStage->moveAxesAbs(AxisValues{ start.dA1 + arrDelta[0] * dFrac, start.dA2 + arrDelta[1] * dFrac,
-                                        start.dA3 + arrDelta[2] * dFrac });
+        if (!pStage->moveAxesAbs(AxisValues{ start.dA1 + arrDelta[0] * dFrac, start.dA2 + arrDelta[1] * dFrac,
+                                             start.dA3 + arrDelta[2] * dFrac })) {
+            return false;  // 正解失败, 拒绝移动
+        }
         if (nSteps > 1) {
             sleepInterruptible(L, dDurationMs / nSteps);
         }
@@ -285,6 +349,14 @@ void moveTimed(lua_State* L, Stage* pStage, const AxisValues& target)
     if (err.bEnabled && err.nSettleMs > 0) {
         sleepInterruptible(L, err.nSettleMs);
     }
+    return true;  // 到位
+}
+
+// 20261129 ZJH 移动类 Lua 函数统一返回 1 个布尔值 (true=到位, false=正解失败被拒绝)
+int pushMoveResult(lua_State* L, bool bOk)
+{
+    lua_pushboolean(L, bOk ? 1 : 0);
+    return 1;
 }
 
 // 20261025 ZJH 位姿相对量 → 指令轴目标 (叠加在当前指令位姿上)
@@ -301,21 +373,20 @@ AxisValues targetForAxesRel(Stage* pStage, const AxisValues& delta)
     return AxisValues{ now.dA1 + delta.dA1, now.dA2 + delta.dA2, now.dA3 + delta.dA3 };
 }
 
-int luaMoveAbsInt32(lua_State* L) { Stage* p = checkStage(L); moveTimed(L, p, readAxesFromRegs(L, p, true)); return 0; }
-int luaMoveAbsFloat(lua_State* L) { Stage* p = checkStage(L); moveTimed(L, p, readAxesFromRegs(L, p, false)); return 0; }
-int luaMoveRelInt32(lua_State* L) { Stage* p = checkStage(L); moveTimed(L, p, targetForAxesRel(p, readAxesFromRegs(L, p, true))); return 0; }
-int luaMoveRelFloat(lua_State* L) { Stage* p = checkStage(L); moveTimed(L, p, targetForAxesRel(p, readAxesFromRegs(L, p, false))); return 0; }
-int luaMovePoseAbsInt32(lua_State* L) { Stage* p = checkStage(L); moveTimed(L, p, p->axesForPose(readPoseFromRegs(L, p, true))); return 0; }
-int luaMovePoseAbsFloat(lua_State* L) { Stage* p = checkStage(L); moveTimed(L, p, p->axesForPose(readPoseFromRegs(L, p, false))); return 0; }
-int luaMovePoseRelInt32(lua_State* L) { Stage* p = checkStage(L); moveTimed(L, p, targetForPoseRel(p, readPoseFromRegs(L, p, true))); return 0; }
-int luaMovePoseRelFloat(lua_State* L) { Stage* p = checkStage(L); moveTimed(L, p, targetForPoseRel(p, readPoseFromRegs(L, p, false))); return 0; }
+int luaMoveAbsInt32(lua_State* L) { Stage* p = checkStage(L); return pushMoveResult(L, moveTimed(L, p, readAxesFromRegs(L, p, true))); }
+int luaMoveAbsFloat(lua_State* L) { Stage* p = checkStage(L); return pushMoveResult(L, moveTimed(L, p, readAxesFromRegs(L, p, false))); }
+int luaMoveRelInt32(lua_State* L) { Stage* p = checkStage(L); return pushMoveResult(L, moveTimed(L, p, targetForAxesRel(p, readAxesFromRegs(L, p, true)))); }
+int luaMoveRelFloat(lua_State* L) { Stage* p = checkStage(L); return pushMoveResult(L, moveTimed(L, p, targetForAxesRel(p, readAxesFromRegs(L, p, false)))); }
+int luaMovePoseAbsInt32(lua_State* L) { Stage* p = checkStage(L); return pushMoveResult(L, moveTimed(L, p, p->axesForPose(readPoseFromRegs(L, p, true)))); }
+int luaMovePoseAbsFloat(lua_State* L) { Stage* p = checkStage(L); return pushMoveResult(L, moveTimed(L, p, p->axesForPose(readPoseFromRegs(L, p, false)))); }
+int luaMovePoseRelInt32(lua_State* L) { Stage* p = checkStage(L); return pushMoveResult(L, moveTimed(L, p, targetForPoseRel(p, readPoseFromRegs(L, p, true)))); }
+int luaMovePoseRelFloat(lua_State* L) { Stage* p = checkStage(L); return pushMoveResult(L, moveTimed(L, p, targetForPoseRel(p, readPoseFromRegs(L, p, false)))); }
 
 int luaMovePoseBy(lua_State* L)
 {
     Stage* pStage = checkStage(L);
     const Pose delta{ luaL_checknumber(L, 1), luaL_checknumber(L, 2), luaL_checknumber(L, 3) };
-    moveTimed(L, pStage, targetForPoseRel(pStage, delta));
-    return 0;
+    return pushMoveResult(L, moveTimed(L, pStage, targetForPoseRel(pStage, delta)));
 }
 
 // 20261024 ZJH 写当前轴值
@@ -349,21 +420,18 @@ int luaWritePoseFloat(lua_State* L) { return writePose(L, false); }
 int luaMoveTo(lua_State* L)
 {
     Stage* pStage = checkStage(L);
-    moveTimed(L, pStage, AxisValues{ luaL_checknumber(L, 1), luaL_checknumber(L, 2), luaL_checknumber(L, 3) });
-    return 0;
+    return pushMoveResult(L, moveTimed(L, pStage, AxisValues{ luaL_checknumber(L, 1), luaL_checknumber(L, 2), luaL_checknumber(L, 3) }));
 }
 
 int luaMoveBy(lua_State* L)
 {
     Stage* pStage = checkStage(L);
-    moveTimed(L, pStage, targetForAxesRel(pStage, AxisValues{ luaL_checknumber(L, 1), luaL_checknumber(L, 2), luaL_checknumber(L, 3) }));
-    return 0;
+    return pushMoveResult(L, moveTimed(L, pStage, targetForAxesRel(pStage, AxisValues{ luaL_checknumber(L, 1), luaL_checknumber(L, 2), luaL_checknumber(L, 3) })));
 }
 
 int luaHome(lua_State* L)
 {
-    moveTimed(L, checkStage(L), AxisValues{});
-    return 0;
+    return pushMoveResult(L, moveTimed(L, checkStage(L), AxisValues{}));
 }
 
 // 20261025 ZJH 旋转中心当前世界坐标; 参数 "nominal" (默认, PLC/视觉以为的) | "actual" (真值)
@@ -604,8 +672,7 @@ int luaMoveNozzleTo(lua_State* L)
     PickScene* pPickScene = pTask->ctx.pPickScene;
     Stage* pHead = pPickScene->head();
     const Pose headPose = pPickScene->headPoseForNozzleTarget(nNozzle, targetPose);
-    moveTimed(L, pHead, pHead->axesForPose(headPose));
-    return 0;
+    return pushMoveResult(L, moveTimed(L, pHead, pHead->axesForPose(headPose)));  // 20261129 ZJH 返回是否到位
 }
 
 int luaGetProductCount(lua_State* L)
@@ -957,6 +1024,7 @@ const luaL_Reg s_arrFuncs[] = {
     { "GetActualPose", luaGetActualPose }, { "MovePoseBy", luaMovePoseBy }, { "GetRotCenter", luaGetRotCenter },
     { "GetAlignCentroids", luaGetAlignCentroids },
     { "CsvBegin", luaCsvBegin }, { "CsvRow", luaCsvRow }, { "CsvEnd", luaCsvEnd },
+    { "SetPlcReadBack", luaSetPlcReadBack },
     { nullptr, nullptr },
 };
 
@@ -1017,6 +1085,10 @@ public:
             strErr = QString::fromUtf8(lua_tostring(L, -1));
         }
         lua_close(L);
+        // 20261129 ZJH 脚本改过读回参数: 结束 (含出错/被停止) 时恢复配置参数, 排在本脚本所有寄存器推送之后
+        if (task.bReadBackOverridden && m_ctx.pServer) {
+            m_ctx.pServer->requestReadBackReset();
+        }
         m_pEngine->notifyFinished(m_strName, bOk, strErr);
     }
 

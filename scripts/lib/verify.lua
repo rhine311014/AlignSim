@@ -31,7 +31,11 @@ function M.idealAlign(opt)
         local th = -math.rad(dt)
         local rx = math.cos(th) * (ocx - cx) - math.sin(th) * (ocy - cy) + cx
         local ry = math.sin(th) * (ocx - cx) + math.cos(th) * (ocy - cy) + cy
-        MovePoseBy(tcx - rx, tcy - ry, -dt)
+        -- 20261129 ZJH 补偿目标不可达 (UVW 正解失败) 时平台不动, 再迭代也一样, 结束本轮 (残差计入统计)
+        if not MovePoseBy(tcx - rx, tcy - ry, -dt) then
+            Log("理想视觉补偿移动失败: 目标不可达 (正解失败)")
+            break
+        end
         nMoves = nMoves + 1
     end
     return nMoves

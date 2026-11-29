@@ -18,10 +18,13 @@ public:
     // 20261024 ZJH rcWorld: 要显示的世界区域; rcScreen: 控件区域; bYDown: 世界 Y 轴是否朝下
     void setup(const QRectF& rcWorld, const QRectF& rcScreen, bool bYDown);
     // 20261025 ZJH 固定比例: ptWorldCenter 显示在 rcScreen 中心, 比例恒为 dPxPerMm (与窗口大小无关, 拍屏标定用)
-    void setupFixed(const QPointF& ptWorldCenter, double dPxPerMm, const QRectF& rcScreen, bool bYDown);
+    // 20261129 ZJH dPxPerMm 是物理屏幕像素/mm (相机看到的); rcScreen 为逻辑坐标时传控件 devicePixelRatioF(),
+    //   逻辑比例 = dPxPerMm / dDevicePixelRatio; 往 QImage 截图 (逻辑 = 物理) 时用默认 1
+    void setupFixed(const QPointF& ptWorldCenter, double dPxPerMm, const QRectF& rcScreen, bool bYDown,
+                    double dDevicePixelRatio = 1.0);
     QPointF toScreen(const QPointF& ptWorld) const;
     QPointF toWorld(const QPointF& ptScreen) const;  // 20261026 ZJH 屏幕像素坐标 → 世界坐标 (mm)
-    double scale() const { return m_dScale; }   // 像素/mm
+    double scale() const { return m_dScale; }   // 像素/mm (rcScreen 坐标系单位, 控件上为逻辑像素)
     bool yDown() const { return m_bYDown; }
     QRectF worldRectOnScreen() const;            // 世界区域在屏幕上的矩形
     // 20261024 ZJH 把 painter 设置为以 ptWorld 为原点、角度 dAngleDeg、单位 mm 的局部坐标系
