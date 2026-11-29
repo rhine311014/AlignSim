@@ -92,6 +92,6 @@ QPointF applyPose(const Pose& pose, const QPointF& ptRotCenter, const QPointF& p
 // 20261024 ZJH 角度归一化到 (-180, 180]
 double normalizeDeg(double dDeg);
 
-// 20261025 ZJH 固定比例显示下, 世界点相对视窗中心的屏幕像素偏移 (屏幕 X 向右, Y 向下)
+// 20261025 ZJH 固定比例显示下, 世界点相对视窗中心的屏幕像素偏移 (屏幕 X 向右, Y 向下; 20261129 ZJH 物理像素)
 // 参数: ptWorld - 世界点; ptViewCenter - 视窗中心世界坐标; dPxPerMm - 比例; bYDown - 世界 Y 轴是否朝下显示
 QPointF screenOffsetPx(const QPointF& ptWorld, const QPointF& ptViewCenter, double dPxPerMm, bool bYDown);

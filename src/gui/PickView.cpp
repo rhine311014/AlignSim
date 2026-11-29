@@ -130,7 +130,7 @@ void PickView::paintEvent(QPaintEvent*)
     WorldViewMapper mapper;
     // 20261025 ZJH 固定比例: 视野中心显示在窗口中心, 比例恒定; 否则等比适配窗口 (开启标注时右侧留出料盘与NG盒可视区)
     if (disp.bFixedScale) {
-        mapper.setupFixed(QPointF(cfg.dFieldW / 2, cfg.dFieldH / 2), disp.dPxPerMm, rect(), disp.bYDown);
+        mapper.setupFixed(QPointF(cfg.dFieldW / 2, cfg.dFieldH / 2), disp.dPxPerMm, rect(), disp.bYDown, devicePixelRatioF());
     } else {
         const double dExtraRight = m_bShowLabels ? 185.0 : 0.0;
         mapper.setup(QRectF(0, 0, cfg.dFieldW + dExtraRight, cfg.dFieldH), rect(), disp.bYDown);
@@ -312,7 +312,7 @@ void PickView::mousePressEvent(QMouseEvent* pEvent)
     const PickDisplay disp = m_pScene->display();
     WorldViewMapper mapper;
     if (disp.bFixedScale) {
-        mapper.setupFixed(QPointF(cfg.dFieldW / 2, cfg.dFieldH / 2), disp.dPxPerMm, rect(), disp.bYDown);
+        mapper.setupFixed(QPointF(cfg.dFieldW / 2, cfg.dFieldH / 2), disp.dPxPerMm, rect(), disp.bYDown, devicePixelRatioF());
     } else {
         const double dExtraRight = m_bShowLabels ? 185.0 : 0.0;
         mapper.setup(QRectF(0, 0, cfg.dFieldW + dExtraRight, cfg.dFieldH), rect(), disp.bYDown);
@@ -346,7 +346,7 @@ void PickView::mouseMoveEvent(QMouseEvent* pEvent)
     const PickDisplay disp = m_pScene->display();
     WorldViewMapper mapper;
     if (disp.bFixedScale) {
-        mapper.setupFixed(QPointF(cfg.dFieldW / 2, cfg.dFieldH / 2), disp.dPxPerMm, rect(), disp.bYDown);
+        mapper.setupFixed(QPointF(cfg.dFieldW / 2, cfg.dFieldH / 2), disp.dPxPerMm, rect(), disp.bYDown, devicePixelRatioF());
     } else {
         const double dExtraRight = m_bShowLabels ? 185.0 : 0.0;
         mapper.setup(QRectF(0, 0, cfg.dFieldW + dExtraRight, cfg.dFieldH), rect(), disp.bYDown);
@@ -369,7 +369,7 @@ void PickView::mouseDoubleClickEvent(QMouseEvent* pEvent)
     const PickDisplay disp = m_pScene->display();
     WorldViewMapper mapper;
     if (disp.bFixedScale) {
-        mapper.setupFixed(QPointF(cfg.dFieldW / 2, cfg.dFieldH / 2), disp.dPxPerMm, rect(), disp.bYDown);
+        mapper.setupFixed(QPointF(cfg.dFieldW / 2, cfg.dFieldH / 2), disp.dPxPerMm, rect(), disp.bYDown, devicePixelRatioF());
     } else {
         const double dExtraRight = m_bShowLabels ? 185.0 : 0.0;
         mapper.setup(QRectF(0, 0, cfg.dFieldW + dExtraRight, cfg.dFieldH), rect(), disp.bYDown);
@@ -389,7 +389,7 @@ void PickView::wheelEvent(QWheelEvent* pEvent)
     const PickDisplay disp = m_pScene->display();
     WorldViewMapper mapper;
     if (disp.bFixedScale) {
-        mapper.setupFixed(QPointF(cfg.dFieldW / 2, cfg.dFieldH / 2), disp.dPxPerMm, rect(), disp.bYDown);
+        mapper.setupFixed(QPointF(cfg.dFieldW / 2, cfg.dFieldH / 2), disp.dPxPerMm, rect(), disp.bYDown, devicePixelRatioF());
     } else {
         const double dExtraRight = m_bShowLabels ? 185.0 : 0.0;
         mapper.setup(QRectF(0, 0, cfg.dFieldW + dExtraRight, cfg.dFieldH), rect(), disp.bYDown);

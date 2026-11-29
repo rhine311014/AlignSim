@@ -73,7 +73,7 @@ PickPage::PickPage(PickScene* pScene, QWidget* pParent)
     m_pChkFixed = new QCheckBox(QStringLiteral("固定比例"), pViewCard);
     m_pSpinPxPerMm = makeSpin(0.01, 1000, 3, pViewCard);
     m_pSpinPxPerMm->setSuffix(QStringLiteral(" px/mm"));
-    m_pSpinPxPerMm->setToolTip(QStringLiteral("标定前必须开启固定比例, 标定后勿改; 开启固定比例时自动隐藏编号文字以防黑白相机误抓"));
+    m_pSpinPxPerMm->setToolTip(QStringLiteral("屏幕上 1mm 显示多少个物理像素 (与显示器分辨率同口径, 不受 Windows 显示缩放影响); 标定前必须开启固定比例, 标定后勿改; 开启固定比例时自动隐藏编号文字以防黑白相机误抓"));
 
     auto* pBtnSpawn = new QPushButton(QStringLiteral("随机摆放产品"), pViewCard);
     pBtnSpawn->setProperty("primary", true);
@@ -769,7 +769,7 @@ void PickPage::refresh()
     const Pose poseCenter = m_pScene->nozzlePose(0);
     const Pose poseMark = m_pScene->calibMarkPose();
     QString strTruth = QStringLiteral("真值  显示 %1  Y轴%2\n")
-        .arg(disp.bFixedScale ? QStringLiteral("固定 %1 px/mm").arg(disp.dPxPerMm, 0, 'f', 3) : QStringLiteral("<自适应, 不可标定>"))
+        .arg(disp.bFixedScale ? QStringLiteral("固定 %1 px/mm (物理像素)").arg(disp.dPxPerMm, 0, 'f', 3) : QStringLiteral("<自适应, 不可标定>"))
         .arg(disp.bYDown ? QStringLiteral("朝下") : QStringLiteral("朝上"));
     strTruth += QStringLiteral("      拾取头 %1  旋转中心(当前) X=%2 Y=%3\n")
         .arg(pHead->geometry().eType == StageType::UVW ? QStringLiteral("UVW") : QStringLiteral("XYD"))

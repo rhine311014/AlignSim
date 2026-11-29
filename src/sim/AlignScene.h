@@ -64,7 +64,7 @@ struct MarkStyle {
 // 20261025 ZJH 对位显示配置 (放在场景里而不是界面里: 标定记录需要按同一比例计算 Mark 的屏幕像素位置)
 struct AlignDisplay {
     bool bFixedScale = false;       // 相机视图固定比例 (拍屏标定时必须开启, 否则窗口缩放会让标定失效)
-    double dPxPerMm = 20.0;         // 固定比例: 屏幕像素/mm
+    double dPxPerMm = 20.0;         // 固定比例: 物理屏幕像素/mm (20261129 ZJH 不随 Windows 缩放变, 绘制时除以 DPR)
     bool bYDown = false;            // 世界 Y 轴朝下显示
     bool bShowStage = true;         // 20261026 ZJH 是否显示平台 (台面外框、旋转中心 ⊕ 与 UVW 轴承支点)
     bool bShowTarget = true;        // 20261026 ZJH 是否显示目标 Mark (黑); 取消勾选可只看对象 Mark

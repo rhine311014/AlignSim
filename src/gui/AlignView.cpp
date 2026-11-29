@@ -43,10 +43,13 @@ void WorldViewMapper::setup(const QRectF& rcWorld, const QRectF& rcScreen, bool 
     m_dOffY = rcScreen.top() + (rcScreen.height() - rcWorld.height() * m_dScale) / 2.0;
 }
 
-void WorldViewMapper::setupFixed(const QPointF& ptWorldCenter, double dPxPerMm, const QRectF& rcScreen, bool bYDown)
+void WorldViewMapper::setupFixed(const QPointF& ptWorldCenter, double dPxPerMm, const QRectF& rcScreen, bool bYDown,
+                                 double dDevicePixelRatio)
 {
     m_bYDown = bYDown;
-    m_dScale = std::max(1e-6, dPxPerMm);
+    // 20261129 ZJH 用户设的 px/mm 是物理像素; Windows 缩放 150% 时逻辑比例 = px/mm / 1.5, 屏上 1mm 仍是 dPxPerMm 个物理像素
+    const double dDpr = dDevicePixelRatio > 0.0 ? dDevicePixelRatio : 1.0;
+    m_dScale = std::max(1e-6, dPxPerMm / dDpr);
     // 20261025 ZJH 整个控件就是可见世界区域: 宽高 = 像素 / 比例, 以 ptWorldCenter 为中心
     const double dWorldW = rcScreen.width() / m_dScale;
     const double dWorldH = rcScreen.height() / m_dScale;
@@ -231,7 +234,7 @@ void AlignView::paintEvent(QPaintEvent*)
         const QPointF ptCenter = bCameraMode
             ? QPointF(vecCams[m_nCameraIndex].dCenterX, vecCams[m_nCameraIndex].dCenterY)
             : worldRect().center();
-        mapper.setupFixed(ptCenter, display.dPxPerMm, rect(), display.bYDown);
+        mapper.setupFixed(ptCenter, display.dPxPerMm, rect(), display.bYDown, devicePixelRatioF());  // 20261129 ZJH 物理 px/mm
     } else {
         QRectF rcW = worldRect();
         if (m_dZoom != 1.0 || !m_ptPanWorld.isNull()) {
