@@ -60,23 +60,6 @@ constexpr Pose3DPreset kStandardPoses[] = {
 };
 constexpr int kStandardPoseCount = static_cast<int>(sizeof(kStandardPoses) / sizeof(kStandardPoses[0]));
 
-// 20261106 ZJH 构造绕中心点 (cx, cy) 的 3D 透视单应性变换 QTransform
-QTransform makePerspectiveTransform(double cx, double cy, double dPitchDeg, double dYawDeg, double dRollDeg)
-{
-    QTransform tr;
-    tr.translate(cx, cy);
-    if (std::abs(dRollDeg) > 1e-4) {
-        tr.rotate(dRollDeg, Qt::ZAxis);
-    }
-    if (std::abs(dPitchDeg) > 1e-4) {
-        tr.rotate(dPitchDeg, Qt::XAxis);
-    }
-    if (std::abs(dYawDeg) > 1e-4) {
-        tr.rotate(dYawDeg, Qt::YAxis);
-    }
-    tr.translate(-cx, -cy);
-    return tr;
-}
 }  // namespace
 
 // ============================================================
@@ -133,7 +116,10 @@ void CalibBoardView::paintEvent(QPaintEvent*)
         if (bHas3D) {
             painter.setRenderHint(QPainter::Antialiasing, true);
             painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
-            painter.setWorldTransform(makePerspectiveTransform(width() * 0.5, height() * 0.5, m_dPitchDeg, m_dYawDeg, m_dRollDeg), true);
+            // 20261129 ZJH 透视距离按板逻辑尺寸取 (CalibBoard::poseTransform), 大板不再四角飞出/翻折
+            painter.setWorldTransform(CalibBoard::poseTransform(QSizeF(m_image.width() / dDpr, m_image.height() / dDpr),
+                                                                QPointF(width() * 0.5, height() * 0.5),
+                                                                m_dPitchDeg, m_dYawDeg, m_dRollDeg), true);
         } else {
             painter.setRenderHint(QPainter::SmoothPixmapTransform, false);
         }
@@ -162,7 +148,8 @@ void CalibBoardView::paintEvent(QPaintEvent*)
     painter.save();
     if (bHas3D) {
         painter.setRenderHint(QPainter::Antialiasing, true);
-        painter.setWorldTransform(makePerspectiveTransform(width() * 0.5, height() * 0.5, m_dPitchDeg, m_dYawDeg, m_dRollDeg), true);
+        painter.setWorldTransform(CalibBoard::poseTransform(sizeFit, QPointF(width() * 0.5, height() * 0.5),
+                                                            m_dPitchDeg, m_dYawDeg, m_dRollDeg), true);
     }
     painter.translate(ptOrigin);
     CalibBoard::paint(painter, m_spec, u, true);  // 圆点抗锯齿
@@ -759,24 +746,8 @@ void CalibBoardPage::stepPose(int nDelta)
 QImage CalibBoardPage::renderBoardWithPose(const CalibBoardSpec& board, double dPitchMm,
                                            double dPitchDeg, double dYawDeg, double dRollDeg) const
 {
-    const QImage imgBase = CalibBoard::render(board, dPitchMm);
-    if (std::abs(dPitchDeg) <= 1e-4 && std::abs(dYawDeg) <= 1e-4 && std::abs(dRollDeg) <= 1e-4) {
-        return imgBase;
-    }
-    // 20261106 ZJH 带 3D 姿态导出时四周留出 20% 静区画布, 防止旋转或透视四角被裁切
-    const int nCanvasW = static_cast<int>(std::ceil(imgBase.width() * 1.24));
-    const int nCanvasH = static_cast<int>(std::ceil(imgBase.height() * 1.24));
-    QImage imgOut(nCanvasW, nCanvasH, QImage::Format_Grayscale8);
-    imgOut.setDotsPerMeterX(imgBase.dotsPerMeterX());
-    imgOut.setDotsPerMeterY(imgBase.dotsPerMeterY());
-    imgOut.fill(board.bInvert ? 0 : 255);
-    QPainter painter(&imgOut);
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
-    painter.setWorldTransform(makePerspectiveTransform(nCanvasW * 0.5, nCanvasH * 0.5, dPitchDeg, dYawDeg, dRollDeg), true);
-    painter.drawImage(QPointF((nCanvasW - imgBase.width()) * 0.5, (nCanvasH - imgBase.height()) * 0.5), imgBase);
-    painter.end();
-    return imgOut;
+    // 20261129 ZJH 画布与透视计算移到 CalibBoard::renderWithPose (可单元测试)
+    return CalibBoard::renderWithPose(board, dPitchMm, dPitchDeg, dYawDeg, dRollDeg);
 }
 
 void CalibBoardPage::onExportPng()

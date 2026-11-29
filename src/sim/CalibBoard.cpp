@@ -251,6 +251,99 @@ QImage render(const CalibBoardSpec& specIn, double dPixelPitchMm)
     return image;  // 返回精确像素图
 }
 
+QTransform poseTransform(const QSizeF& sizeBoard, const QPointF& ptCenter, double dPitchDeg, double dYawDeg, double dRollDeg)
+{
+    // 20261129 ZJH 旧实现用 QTransform::rotate(角, X/YAxis), 投影距离固定 1024 (逻辑像素): 大板透视过强, 四角飞出、w<0 翻折.
+    //   这里按板尺寸取相机距离 d, 显式构造单应: 板点 (x,y,0) 经 R = Rz·Rx·Ry 旋转, 平移到 (0,0,d) 后针孔投影 (焦距 = d, 正对时 1:1).
+    //   单轴旋转的符号与 QTransform::rotate 一致 (Y: x' = cos·x / (1 − sin·x/d); X: y' = cos·y / (1 − sin·y/d))
+    const double dDist = s_dPoseDistanceRatio * std::max({ sizeBoard.width(), sizeBoard.height(), 1.0 });
+    constexpr double dDeg2Rad = 3.14159265358979323846 / 180.0;
+    const double cy = std::cos(dYawDeg * dDeg2Rad), sy = std::sin(dYawDeg * dDeg2Rad);
+    const double cx = std::cos(dPitchDeg * dDeg2Rad), sx = std::sin(dPitchDeg * dDeg2Rad);
+    const double cz = std::cos(dRollDeg * dDeg2Rad), sz = std::sin(dRollDeg * dDeg2Rad);
+    // 20261129 ZJH 列向量约定: Ry = [c 0 s; 0 1 0; −s 0 c], Rx = [1 0 0; 0 c s; 0 −s c], Rz = [c −s 0; s c 0; 0 0 1]
+    //   板点 z=0, 只用到 R 的前两列
+    const double ryx[3] = { cy, 0.0, -sy };  // Ry 第 1 列
+    const double ryy[3] = { 0.0, 1.0, 0.0 };  // Ry 第 2 列
+    auto applyRx = [cx, sx](const double v[3], double o[3]) {
+        o[0] = v[0];
+        o[1] = cx * v[1] + sx * v[2];
+        o[2] = -sx * v[1] + cx * v[2];
+    };
+    auto applyRz = [cz, sz](const double v[3], double o[3]) {
+        o[0] = cz * v[0] - sz * v[1];
+        o[1] = sz * v[0] + cz * v[1];
+        o[2] = v[2];
+    };
+    double t1[3], t2[3], c1[3], c2[3];
+    applyRx(ryx, t1);
+    applyRz(t1, c1);  // R 第 1 列
+    applyRx(ryy, t2);
+    applyRz(t2, c2);  // R 第 2 列
+    // 20261129 ZJH QTransform 行向量约定: x' = m11·x + m21·y + m31, y' = m12·x + m22·y + m32, w = m13·x + m23·y + m33
+    const QTransform trHomography(c1[0], c1[1], c1[2] / dDist,
+                                  c2[0], c2[1], c2[2] / dDist,
+                                  0.0, 0.0, 1.0);
+    return QTransform::fromTranslate(-ptCenter.x(), -ptCenter.y()) * trHomography
+         * QTransform::fromTranslate(ptCenter.x(), ptCenter.y());
+}
+
+double poseMinW(const QSizeF& sizeBoard, double dPitchDeg, double dYawDeg, double dRollDeg)
+{
+    const QTransform tr = poseTransform(sizeBoard, QPointF(0.0, 0.0), dPitchDeg, dYawDeg, dRollDeg);
+    const double dHalfW = sizeBoard.width() * 0.5;
+    const double dHalfH = sizeBoard.height() * 0.5;
+    double dMinW = 1e300;
+    // 20261129 ZJH w 对 (x,y) 是线性的, 最小值必在四角
+    for (const QPointF& pt : { QPointF(-dHalfW, -dHalfH), QPointF(dHalfW, -dHalfH), QPointF(-dHalfW, dHalfH), QPointF(dHalfW, dHalfH) }) {
+        dMinW = std::min(dMinW, tr.m13() * pt.x() + tr.m23() * pt.y() + tr.m33());
+    }
+    return dMinW;  // 返回四角最小 w
+}
+
+QSize poseCanvasSize(const QSize& sizeBoardPx, double dPitchDeg, double dYawDeg, double dRollDeg)
+{
+    const QSizeF sizeBoard(sizeBoardPx);
+    const QTransform tr = poseTransform(sizeBoard, QPointF(0.0, 0.0), dPitchDeg, dYawDeg, dRollDeg);
+    const double dHalfW = sizeBoard.width() * 0.5;
+    const double dHalfH = sizeBoard.height() * 0.5;
+    // 20261129 ZJH 板中心固定在画布中心 (合成图主点 = 画布中心), 画布半宽取透视后四角离中心的最大距离
+    double dMaxAbsX = 0.0;
+    double dMaxAbsY = 0.0;
+    for (const QPointF& pt : { QPointF(-dHalfW, -dHalfH), QPointF(dHalfW, -dHalfH), QPointF(-dHalfW, dHalfH), QPointF(dHalfW, dHalfH) }) {
+        const QPointF ptMapped = tr.map(pt);
+        dMaxAbsX = std::max(dMaxAbsX, std::abs(ptMapped.x()));
+        dMaxAbsY = std::max(dMaxAbsY, std::abs(ptMapped.y()));
+    }
+    const int nW = std::max(static_cast<int>(std::ceil(sizeBoard.width() * s_dPoseCanvasMinRatio)),
+                            static_cast<int>(std::ceil(2.0 * (dMaxAbsX + s_nPoseCanvasMarginPx))));
+    const int nH = std::max(static_cast<int>(std::ceil(sizeBoard.height() * s_dPoseCanvasMinRatio)),
+                            static_cast<int>(std::ceil(2.0 * (dMaxAbsY + s_nPoseCanvasMarginPx))));
+    return QSize(nW, nH);  // 返回画布尺寸
+}
+
+QImage renderWithPose(const CalibBoardSpec& spec, double dPixelPitchMm, double dPitchDeg, double dYawDeg, double dRollDeg)
+{
+    const QImage imgBase = render(spec, dPixelPitchMm);
+    if (std::abs(dPitchDeg) <= 1e-4 && std::abs(dYawDeg) <= 1e-4 && std::abs(dRollDeg) <= 1e-4) {
+        return imgBase;
+    }
+    // 20261129 ZJH 画布按透视后四角包围盒确定 (旧版固定 1.24 倍, 大板/大角度四角被裁)
+    const QSize sizeCanvas = poseCanvasSize(imgBase.size(), dPitchDeg, dYawDeg, dRollDeg);
+    QImage imgOut(sizeCanvas, QImage::Format_Grayscale8);
+    imgOut.setDotsPerMeterX(imgBase.dotsPerMeterX());
+    imgOut.setDotsPerMeterY(imgBase.dotsPerMeterY());
+    imgOut.fill(normalized(spec).bInvert ? 0 : 255);
+    QPainter painter(&imgOut);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+    const QPointF ptCenter(sizeCanvas.width() * 0.5, sizeCanvas.height() * 0.5);
+    painter.setWorldTransform(poseTransform(QSizeF(imgBase.size()), ptCenter, dPitchDeg, dYawDeg, dRollDeg), true);
+    painter.drawImage(QPointF(ptCenter.x() - imgBase.width() * 0.5, ptCenter.y() - imgBase.height() * 0.5), imgBase);
+    painter.end();
+    return imgOut;  // 返回带姿态的画布
+}
+
 bool exportPdf(const CalibBoardSpec& specIn, double dPitchMm, const QString& strPath, QString& strErr)
 {
     CalibBoardSpec spec = normalized(specIn);
