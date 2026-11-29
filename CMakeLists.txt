@@ -105,3 +105,8 @@ target_compile_definitions(test_lua PRIVATE ALIGNSIM_SCRIPTS_DIR="${CMAKE_SOURCE
 add_custom_command(TARGET test_lua POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${CMAKE_SOURCE_DIR}/third_party/lua/lib/ScriptRunner.dll" "$<TARGET_FILE_DIR:test_lua>")
+# 20261129 ZJH PlcServer 测试端到端跑 handshake.lua (客户端主站按需读回)
+target_compile_definitions(test_plcserver PRIVATE ALIGNSIM_SCRIPTS_DIR="${CMAKE_SOURCE_DIR}/scripts")
+add_custom_command(TARGET test_plcserver POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CMAKE_SOURCE_DIR}/third_party/lua/lib/ScriptRunner.dll" "$<TARGET_FILE_DIR:test_plcserver>")

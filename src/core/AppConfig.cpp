@@ -174,6 +174,15 @@ bool load(const QString& strPath, AppSettings& s, QString& strErr)
     s.strIp = comm.value("ip").toString(s.strIp);
     s.nPort = comm.value("port").toInt(s.nPort);
     s.bAutoStart = comm.value("autoStart").toBool(s.bAutoStart);
+    // 20261129 ZJH 按需读回参数: 缺省用默认值 (与 handshake.lua DEFAULT_REGS 一致); 非法值由 PlcServer::setClientReadBack 拒绝
+    const QJsonObject readBack = comm.value("readBack").toObject();
+    s.clientReadBack.nTrigAddr = readBack.value("trigAddr").toInt(s.clientReadBack.nTrigAddr);
+    s.clientReadBack.nReplyAddr = readBack.value("replyAddr").toInt(s.clientReadBack.nReplyAddr);
+    s.clientReadBack.nReplyCount = readBack.value("replyCount").toInt(s.clientReadBack.nReplyCount);
+    s.clientReadBack.nAnsTrigAddr = readBack.value("ansTrigAddr").toInt(s.clientReadBack.nAnsTrigAddr);
+    s.clientReadBack.nIntervalMs = readBack.value("intervalMs").toInt(s.clientReadBack.nIntervalMs);
+    s.clientReadBack.nTimeoutMs = readBack.value("timeoutMs").toInt(s.clientReadBack.nTimeoutMs);
+    s.clientReadBack.nRequestTimeoutMs = readBack.value("requestTimeoutMs").toInt(s.clientReadBack.nRequestTimeoutMs);
 
     stageFromJson(root.value("alignStage").toObject(), s.alignStage);
     stageFromJson(root.value("pickStage").toObject(), s.pickStage);
@@ -273,7 +282,14 @@ bool save(const QString& strPath, const AppSettings& s, QString& strErr)
                                 { "clientMode", s.bClientMode },
                                 { "clientMasterPoll", s.bClientMasterPoll },
                                 { "ip", s.strIp },
-                                { "port", s.nPort }, { "autoStart", s.bAutoStart } };
+                                { "port", s.nPort }, { "autoStart", s.bAutoStart },
+                                { "readBack", QJsonObject{ { "trigAddr", s.clientReadBack.nTrigAddr },
+                                                           { "replyAddr", s.clientReadBack.nReplyAddr },
+                                                           { "replyCount", s.clientReadBack.nReplyCount },
+                                                           { "ansTrigAddr", s.clientReadBack.nAnsTrigAddr },
+                                                           { "intervalMs", s.clientReadBack.nIntervalMs },
+                                                           { "timeoutMs", s.clientReadBack.nTimeoutMs },
+                                                           { "requestTimeoutMs", s.clientReadBack.nRequestTimeoutMs } } } };
     root["alignStage"] = stageToJson(s.alignStage);
     root["pickStage"] = stageToJson(s.pickStage);
     root["alignScene"] = QJsonObject{

@@ -1,9 +1,17 @@
 // 20261129 ZJH PlcServer 测试 (真实 TCP 回环): 客户端模式推送分包、基恩士客户端模式收远端指令不卡缓冲、
 //   远端回写不回推、其它线程写寄存器照常推送、帧间 CR/LF 静默跳过、垃圾数据日志合并
+// 20261129 ZJH 客户端主站按需读回: 被动服务端 (只应答读写, 不主动写) 下握手拿到视觉回复、超时停止读回
 #include <QtTest>
 
 #include "comm/PlcServer.h"
 #include "core/RegisterBank.h"
+#include "motion/Stage.h"
+#include "script/LuaEngine.h"
+#include "sim/AlignScene.h"
+#include "sim/PickScene.h"
+
+#include <QTemporaryDir>
+#include <atomic>
 
 #include <QTcpServer>
 #include <QTcpSocket>
@@ -42,6 +50,85 @@ std::vector<std::pair<int, int>> takeModbusWrites(QByteArray& baStream)
     }
     return vecOut;
 }
+
+// 20261129 ZJH 本地假「被动服务端」(Modbus TCP): 只应答 0x03 读 / 0x10 写, 从不主动写对方;
+//   视觉软件也连它, 测试里由用例直接改 bank 模拟视觉写回复区
+class FakePassiveServer : public QObject
+{
+public:
+    RegisterBank bank;
+    QTcpServer server;
+    QTcpSocket* pPeer = nullptr;
+    QByteArray baRx;
+    int nReads = 0;                                 // 收到的读请求数
+    std::vector<std::pair<int, int>> vecWrites;     // 收到的写请求 (起始地址, 个数)
+    std::vector<std::vector<uint16_t>> vecWriteData;  // 对应写入值
+
+    bool listen() { return server.listen(QHostAddress::LocalHost, 0); }
+    int port() const { return server.serverPort(); }
+
+    bool accept(int nTimeoutMs = 3000)
+    {
+        if (!QTest::qWaitFor([this] { return server.hasPendingConnections(); }, nTimeoutMs)) {
+            return false;
+        }
+        pPeer = server.nextPendingConnection();
+        QObject::connect(pPeer, &QTcpSocket::readyRead, this, [this] { onData(); });
+        return true;
+    }
+
+    // 20261129 ZJH 收到的写请求里是否有覆盖 nAddr 的
+    bool wroteAddr(int nAddr) const
+    {
+        for (const auto& w : vecWrites) {
+            if (nAddr >= w.first && nAddr < w.first + w.second) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+private:
+    void onData()
+    {
+        baRx.append(pPeer->readAll());
+        const auto u8 = [this](int i) { return static_cast<uint8_t>(baRx[i]); };
+        while (baRx.size() >= 8) {
+            const int nLen = (u8(4) << 8) | u8(5);
+            if (baRx.size() < 6 + nLen) {
+                break;
+            }
+            const uint8_t uFc = u8(7);
+            const int nAddr = (u8(8) << 8) | u8(9);
+            const int nCount = (u8(10) << 8) | u8(11);
+            QByteArray baAns = baRx.left(8);  // 事务号/协议/长度/单元/功能码 原样带回, 长度后面改
+            if (uFc == 0x03) {
+                ++nReads;
+                std::vector<uint16_t> vecWords;
+                bank.readWords(nAddr, nCount, vecWords);
+                baAns.append(static_cast<char>(nCount * 2));
+                for (uint16_t w : vecWords) {
+                    baAns.append(static_cast<char>((w >> 8) & 0xFF));
+                    baAns.append(static_cast<char>(w & 0xFF));
+                }
+            } else if (uFc == 0x10) {
+                std::vector<uint16_t> vecWords(nCount);
+                for (int i = 0; i < nCount; ++i) {
+                    vecWords[i] = static_cast<uint16_t>((u8(13 + i * 2) << 8) | u8(14 + i * 2));
+                }
+                bank.writeWords(nAddr, vecWords);
+                vecWrites.emplace_back(nAddr, nCount);
+                vecWriteData.push_back(vecWords);
+                baAns.append(baRx.mid(8, 4));
+            }
+            const int nAnsLen = baAns.size() - 6;
+            baAns[4] = static_cast<char>((nAnsLen >> 8) & 0xFF);
+            baAns[5] = static_cast<char>(nAnsLen & 0xFF);
+            baRx.remove(0, 6 + nLen);
+            pPeer->write(baAns);
+        }
+    }
+};
 }  // namespace
 
 class TestPlcServer : public QObject
@@ -179,6 +266,168 @@ private slots:
         QVERIFY(QTest::qWaitFor([&] { return fx.baFromSim.endsWith("\r"); }, 2000));
         QCOMPARE(fx.baFromSim, QByteArray("WRS DM160.S 1 3\r"));
         QCOMPARE(fx.request("OK\r\nCR\r"), QByteArray("CC\r\n"));
+        QCOMPARE(fx.nErrorLogs, 0);
+    }
+
+    void clientReadBackFromPassiveServer()
+    {
+        // 20261129 ZJH 远端是被动服务端: 本机置触发后按需读回 D150~D159, 视觉写的回复读到本机;
+        //   读到回复后停止读回, 读回的值不回推远端
+        int nErrorLogs = 0;
+        FakePassiveServer remote;
+        RegisterBank bank;
+        PlcServer server(&bank);
+        connect(&server, &PlcServer::logMessage, &server, [&](const QString&, bool bError) { nErrorLogs += bError ? 1 : 0; });
+        QVERIFY(remote.listen());
+        server.setClientMasterPoll(true);
+        QVERIFY(server.startClient(ProtocolType::ModbusTcp, QStringLiteral("127.0.0.1"), remote.port()));
+        QVERIFY(remote.accept());
+        QVERIFY(QTest::qWaitFor([&] { return server.isClientConnected(); }, 3000));
+        QTest::qWait(100);
+        QCOMPARE(remote.nReads, 0);  // 没置触发不读
+
+        bank.setInt32(102, 10);  // 指令码 (触发仍为 0): 只推送, 不读回
+        QTest::qWait(100);
+        QCOMPARE(remote.nReads, 0);
+        QVERIFY(!server.isReadBackActive());
+
+        bank.setInt32(100, 1);  // 置触发
+        QVERIFY(QTest::qWaitFor([&] { return remote.bank.getInt32(100) == 1 && remote.nReads >= 3; }, 3000));
+        QVERIFY(server.isReadBackActive());
+        // 20261129 ZJH 视觉还没回复时远端回复区是 0: 不覆盖本机 (远端主动写本机的值不被冲掉)
+        bank.setInt32(158, 777);
+        QTest::qWait(100);
+        QCOMPARE(bank.getInt32(158), 777);
+
+        // 20261129 ZJH 视觉写远端回复区 (先码后触发)
+        const int nWritesBefore = static_cast<int>(remote.vecWrites.size());
+        remote.bank.setInt32(152, 10);
+        remote.bank.setInt32(154, -2500);
+        remote.bank.setInt32(158, 0);
+        remote.bank.setInt32(150, 1);
+        QVERIFY(QTest::qWaitFor([&] { return bank.getInt32(150) == 1; }, 3000));
+        QCOMPARE(bank.getInt32(152), 10);
+        QCOMPARE(bank.getInt32(154), -2500);
+        QCOMPARE(bank.getInt32(158), 0);
+        QVERIFY(QTest::qWaitFor([&] { return !server.isReadBackActive(); }, 1000));
+        const int nReadsAtAnswer = remote.nReads;
+        QTest::qWait(200);
+        QCOMPARE(remote.nReads, nReadsAtAnswer);  // 拿到回复后停止读回
+        // 20261129 ZJH 读回的值没有回推远端
+        for (size_t i = static_cast<size_t>(nWritesBefore); i < remote.vecWrites.size(); ++i) {
+            QVERIFY2(remote.vecWrites[i].first + remote.vecWrites[i].second <= 150 || remote.vecWrites[i].first >= 160,
+                     qPrintable(QStringLiteral("回推了 D%1×%2").arg(remote.vecWrites[i].first).arg(remote.vecWrites[i].second)));
+        }
+        QCOMPARE(nErrorLogs, 0);
+    }
+
+    void clientReadBackTimeoutStops()
+    {
+        // 20261129 ZJH 视觉一直不回: 超时后停止读回并记红色日志; 清触发也停止读回
+        QStringList lstErrors;
+        FakePassiveServer remote;
+        RegisterBank bank;
+        PlcServer server(&bank);
+        connect(&server, &PlcServer::logMessage, &server, [&](const QString& strMsg, bool bError) {
+            if (bError) {
+                lstErrors << strMsg;
+            }
+        });
+        QVERIFY(remote.listen());
+        server.setClientMasterPoll(true);
+        ClientReadBackConfig cfg;
+        cfg.nTimeoutMs = 300;
+        server.setClientReadBack(cfg);
+        QVERIFY(server.startClient(ProtocolType::ModbusTcp, QStringLiteral("127.0.0.1"), remote.port()));
+        QVERIFY(remote.accept());
+        QVERIFY(QTest::qWaitFor([&] { return server.isClientConnected(); }, 3000));
+        bank.setInt32(100, 1);
+        QVERIFY(QTest::qWaitFor([&] { return remote.nReads > 0; }, 1000));
+        QVERIFY(QTest::qWaitFor([&] { return !server.isReadBackActive(); }, 2000));
+        const int nReads = remote.nReads;
+        QTest::qWait(300);
+        QCOMPARE(remote.nReads, nReads);
+        QCOMPARE(lstErrors.size(), 1);
+        QVERIFY2(lstErrors.first().contains(QStringLiteral("超时")), qPrintable(lstErrors.first()));
+
+        // 20261129 ZJH 再置触发重新读回; 清触发立即停止 (不等超时)
+        cfg.nTimeoutMs = 30000;
+        server.setClientReadBack(cfg);
+        bank.setInt32(100, 1);
+        QVERIFY(QTest::qWaitFor([&] { return remote.nReads > nReads; }, 1000));
+        bank.setInt32(100, 0);
+        QVERIFY(QTest::qWaitFor([&] { return !server.isReadBackActive(); }, 1000));
+        QTest::qWait(50);
+        const int nReads2 = remote.nReads;
+        QTest::qWait(200);
+        QCOMPARE(remote.nReads, nReads2);
+        QCOMPARE(lstErrors.size(), 1);
+    }
+
+    void handshakeOverPassiveServer()
+    {
+        // 20261129 ZJH 端到端: Lua handshake 经被动服务端与「视觉」握手 (一次移动 + 完成), waitAnswer 每次都能拿到回复
+        FakePassiveServer remote;
+        RegisterBank bank;
+        Stage alignStage{ QStringLiteral("align") };
+        Stage pickStage{ QStringLiteral("pick") };
+        AlignScene alignScene{ &alignStage };
+        PickScene pickScene{ &pickStage };
+        QTemporaryDir logDir;
+        LuaEngine engine{ LuaContext{ &bank, &alignStage, &pickStage, &alignScene, &pickScene,
+                                      QString::fromUtf8(ALIGNSIM_SCRIPTS_DIR), logDir.path() } };
+        PlcServer server(&bank);
+        QVERIFY(remote.listen());
+        server.setClientMasterPoll(true);
+        QVERIFY(server.startClient(ProtocolType::ModbusTcp, QStringLiteral("127.0.0.1"), remote.port()));
+        QVERIFY(remote.accept());
+        QVERIFY(QTest::qWaitFor([&] { return server.isClientConnected(); }, 3000));
+
+        std::atomic<bool> bFinished{ false };
+        std::atomic<bool> bOk{ false };
+        QString strFinishErr;
+        connect(&engine, &LuaEngine::scriptFinished, &engine, [&](const QString&, bool b, const QString& e) {
+            strFinishErr = e;
+            bOk = b;
+            bFinished = true;
+        }, Qt::DirectConnection);
+        QString strErr;
+        QVERIFY2(engine.start(QStringLiteral("hs"),
+                              "local hs = require('handshake')\n"
+                              "local ok, n, msg = hs.run{ cmd = 10, timeoutMs = 5000 }\n"
+                              "assert(ok and n == 1, msg)\n", strErr), qPrintable(strErr));
+        // 20261129 ZJH 视觉: 读到触发 + 指令码 10 → 回 101 移动到 (1.000, 0, 0)
+        QVERIFY(QTest::qWaitFor([&] { return remote.bank.getInt32(100) == 1 && remote.bank.getInt32(102) == 10; }, 3000));
+        remote.bank.setInt32(152, 101);
+        remote.bank.setInt32(154, 1000);
+        remote.bank.setInt32(156, 0);
+        remote.bank.setInt32(158, 0);
+        remote.bank.setInt32(150, 1);
+        // 20261129 ZJH 本机清回复触发 → 推到远端; 移动完成再置触发
+        QVERIFY(QTest::qWaitFor([&] { return remote.bank.getInt32(100) == 1 && remote.bank.getInt32(102) == 101; }, 3000));
+        QCOMPARE(remote.bank.getInt32(150), 0);
+        QCOMPARE(remote.bank.getInt32(108), 1000);  // 回写的当前位置
+        remote.bank.setInt32(152, 10);
+        remote.bank.setInt32(150, 1);
+        QVERIFY(QTest::qWaitFor([&] { return bFinished.load(); }, 5000));
+        QVERIFY2(bOk, qPrintable(strFinishErr));
+        QCOMPARE(alignStage.axes().dA1, 1.0);
+        QVERIFY(QTest::qWaitFor([&] { return !server.isReadBackActive(); }, 1000));
+        engine.waitForDone(1000);
+    }
+
+    void keyenceReadAnswerAfterInterleavedWrite()
+    {
+        // 20261129 ZJH 读请求发出后、应答到达前又推送了一次写: 读应答照常写入本机 (原先按「最近一次是写」丢弃读数据)
+        ClientFixture fx;
+        QVERIFY(fx.connect(ProtocolType::KeyenceLink));
+        fx.server.setClientMasterPoll(true);
+        QVERIFY(fx.server.clientSendRead(150, 2));
+        fx.bank.setInt16(170, 3);
+        QVERIFY(QTest::qWaitFor([&] { return fx.baFromSim.contains("WRS DM170.S 1 3\r"); }, 2000));
+        fx.pPeer->write("+00004 +00005\r\nOK\r\n");
+        QVERIFY(QTest::qWaitFor([&] { return fx.bank.getInt16(151) == 5; }, 2000));
+        QCOMPARE(fx.bank.getInt16(150), int16_t(4));
         QCOMPARE(fx.nErrorLogs, 0);
     }
 

@@ -235,6 +235,8 @@ MainWindow::MainWindow(QWidget* pParent)
     } else if (!strErr.isEmpty()) {
         appendLog(strErr + QStringLiteral(" —— 已使用默认配置"), true);
     }
+    // 20261129 ZJH 客户端主站按需读回参数 (配置文件 comm.readBack; 非法时 PlcServer 记红色日志并保持默认)
+    m_pServer->setClientReadBack(m_settings.clientReadBack);
     // 20261024 ZJH 自动开始监听
     if (m_settings.bAutoStart) {
         onToggleServer();
@@ -387,10 +389,13 @@ void MainWindow::buildUi()
     m_pSpinPort->setValue(m_settings.nPort);
     m_pBtnServer = new QPushButton(pCommCard);
     m_pBtnServer->setProperty("primary", true);
-    m_pChkMasterPoll = new QCheckBox(QStringLiteral("改值自动写远端"), pCommCard);
+    m_pChkMasterPoll = new QCheckBox(QStringLiteral("改值写远端 + 读回"), pCommCard);
     m_pChkMasterPoll->setChecked(m_settings.bClientMasterPoll);
     m_pChkMasterPoll->setVisible(m_settings.bClientMode);
-    m_pChkMasterPoll->setToolTip(QStringLiteral("客户端模式下勾选后: 仅当本机寄存器值被修改时单次写入远端(无后台轮询心跳); 同时始终支持响应远端主动发来的读写指令"));
+    // 20261129 ZJH 增加按需读回说明
+    m_pChkMasterPoll->setToolTip(QStringLiteral("客户端模式下勾选后: 本机寄存器被修改时写入远端 (无后台轮询心跳); "
+                                                "置触发 D100 后每 10ms 读回远端回复区 D150~D159, 读到回复触发 D150 非 0 或 30 秒超时即停 "
+                                                "(地址/周期/超时见配置文件 comm.readBack); 同时始终响应远端主动发来的读写指令"));
     m_pLabelServer = new QLabel(pCommCard);
     m_pChkYDown = new QCheckBox(QStringLiteral("视图 Y 轴朝下"), pCommCard);
     m_pChkYDown->setChecked(m_settings.bViewYDown);

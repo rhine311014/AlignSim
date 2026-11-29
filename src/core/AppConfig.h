@@ -1,6 +1,7 @@
 // 20261024 ZJH 应用配置 (JSON 持久化): 通信 / 两个平台 / 对位场景 / 拾取场景 / 界面
 #pragma once
 
+#include "comm/PlcServer.h"
 #include "comm/ProtocolFactory.h"
 #include "motion/StageErrorModel.h"
 #include "motion/StageKinematics.h"
@@ -29,6 +30,7 @@ struct AppSettings {
     QString strIp = QStringLiteral("0.0.0.0");        // 服务端监听 IP 或 客户端目标 IP
     int nPort = 7110;                                 // 端口
     bool bAutoStart = true;                           // 启动时自动开始监听/连接
+    ClientReadBackConfig clientReadBack;              // 20261129 ZJH 客户端主站按需读回参数 (配置文件 comm.readBack, 界面不显示)
 
     StageSettings alignStage;  // 对位平台
     StageSettings pickStage;   // 拾取头

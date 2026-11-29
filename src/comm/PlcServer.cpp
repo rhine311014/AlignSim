@@ -35,9 +35,12 @@ PlcServer::PlcServer(RegisterBank* pBank, QObject* pParent)
     m_pReconnectTimer->setInterval(2000);
     connect(m_pReconnectTimer, &QTimer::timeout, this, &PlcServer::onReconnectTick);
 
-    m_pPollTimer = new QTimer(this);
-    m_pPollTimer->setInterval(500);
-    connect(m_pPollTimer, &QTimer::timeout, this, &PlcServer::onMasterPollTick);
+    // 20261129 ZJH 客户端主站按需读回 (置触发后才启动, 收到应答/超时/清触发即停)
+    m_tmMono.start();
+    m_pReadBackTimer = new QTimer(this);
+    m_pReadBackTimer->setTimerType(Qt::PreciseTimer);
+    m_pReadBackTimer->setInterval(m_cfgReadBack.nIntervalMs);
+    connect(m_pReadBackTimer, &QTimer::timeout, this, &PlcServer::onReadBackTick);
 
     m_pGarbageLogTimer = new QTimer(this);
     m_pGarbageLogTimer->setSingleShot(true);
@@ -103,6 +106,7 @@ bool PlcServer::startClient(ProtocolType eType, const QString& strIp, int nPort)
     }
     m_bClientMode = true;
     m_bClientRunning = true;
+    m_deqPendingReads.clear();
     updatePushFlag();
     m_eType = eType;
     m_pProtocol = ProtocolFactory::create(eType);
@@ -133,7 +137,8 @@ bool PlcServer::startClient(ProtocolType eType, const QString& strIp, int nPort)
 void PlcServer::stop()
 {
     m_pReconnectTimer->stop();
-    m_pPollTimer->stop();
+    stopReadBack(QString(), false);
+    m_deqPendingReads.clear();
     const bool bWasClient = m_bClientRunning;
     m_bClientRunning = false;
     updatePushFlag();
@@ -168,9 +173,161 @@ void PlcServer::setClientMasterPoll(bool bEnabled)
 {
     m_bClientMasterPoll = bEnabled;
     updatePushFlag();
-    m_pPollTimer->stop();  // 20261026 ZJH 不做后台定时轮询心跳, 仅在本机寄存器被修改时按需单次发送
-    // 20261129 ZJH 待用户决定: 远端为被动服务端 (视觉也连它) 时, 本机读不到视觉写在远端的回复区 (D150~),
-    //   onMasterPollTick 的定时读回目前未启用; 远端为主站 (主动写本机) 时不需要
+    // 20261026 ZJH 不做后台定时轮询心跳: 本机寄存器被修改时按需推送;
+    // 20261129 ZJH 用户定: 置触发后按需读回远端回复区 (远端为被动服务端、视觉也连它时, 视觉的回复写在远端, 要读回来);
+    //   远端为主站主动写本机时照常处理 (读回期间本机回复触发被远端写成非 0 也算收到应答)
+    if (!bEnabled) {
+        stopReadBack(QString(), false);
+    }
+}
+
+bool PlcServer::setClientReadBack(const ClientReadBackConfig& cfg)
+{
+    // 20261129 ZJH 地址/字数/时间非法直接拒绝; 回复触发 (Int32) 必须整个落在回复区内, 否则读回永远判断不到应答
+    const bool bValid = RegisterBank::isRangeValid(cfg.nTrigAddr, 2) && RegisterBank::isRangeValid(cfg.nReplyAddr, cfg.nReplyCount)
+                        && cfg.nReplyCount >= 2 && cfg.nReplyCount <= s_nMaxPushWords
+                        && cfg.nAnsTrigAddr >= cfg.nReplyAddr && cfg.nAnsTrigAddr + 2 <= cfg.nReplyAddr + cfg.nReplyCount
+                        && cfg.nIntervalMs >= 1 && cfg.nTimeoutMs >= 1 && cfg.nRequestTimeoutMs >= 1;
+    if (!bValid) {
+        emit logMessage(QStringLiteral("[客户端主站] 读回参数无效 (触发 D%1, 回复区 D%2×%3, 回复触发 D%4, 周期 %5 ms, 超时 %6 ms), 保持原参数")
+                            .arg(cfg.nTrigAddr).arg(cfg.nReplyAddr).arg(cfg.nReplyCount).arg(cfg.nAnsTrigAddr)
+                            .arg(cfg.nIntervalMs).arg(cfg.nTimeoutMs), true);
+        return false;
+    }
+    stopReadBack(QString(), false);
+    m_cfgReadBack = cfg;
+    m_pReadBackTimer->setInterval(cfg.nIntervalMs);
+    return true;
+}
+
+void PlcServer::checkReadBackTrigger(int nAddr, int nCount)
+{
+    // 20261129 ZJH 只看触发寄存器 (Int32 两个字) 有没有被这次修改覆盖: 置非 0 = 开始 (或重新计时), 清 0 = 停止
+    const int nTrig = m_cfgReadBack.nTrigAddr;
+    if (!m_pBank || nAddr > nTrig + 1 || nAddr + nCount <= nTrig) {
+        return;
+    }
+    if (m_pBank->getInt32(nTrig) != 0) {
+        startReadBack();
+    } else if (m_bReadBackActive) {
+        stopReadBack(QString(), false);  // 本机清触发: 握手已结束或被中止, 不必再读
+    }
+}
+
+void PlcServer::startReadBack()
+{
+    if (!isClientConnected() || !m_bClientMasterPoll) {
+        return;
+    }
+    if (!m_bReadBackActive && m_bFrameLog) {
+        emit logMessage(QStringLiteral("[客户端主站] 置触发 D%1, 开始读回远端 D%2×%3 (每 %4 ms, 超时 %5 ms)")
+                            .arg(m_cfgReadBack.nTrigAddr).arg(m_cfgReadBack.nReplyAddr).arg(m_cfgReadBack.nReplyCount)
+                            .arg(m_cfgReadBack.nIntervalMs).arg(m_cfgReadBack.nTimeoutMs), false);
+    }
+    m_bReadBackActive = true;
+    m_nReadBackStartMs = m_tmMono.elapsed();  // 每次置触发重新计时 (握手每一步都重新等视觉)
+    if (!m_pReadBackTimer->isActive()) {
+        m_pReadBackTimer->start();
+    }
+    onReadBackTick();  // 立即发第一次读, 不等一个周期
+}
+
+void PlcServer::stopReadBack(const QString& strReason, bool bError)
+{
+    m_pReadBackTimer->stop();
+    if (!m_bReadBackActive) {
+        return;
+    }
+    m_bReadBackActive = false;
+    if (!strReason.isEmpty()) {
+        emit logMessage(strReason, bError);
+    }
+}
+
+void PlcServer::onReadBackTick()
+{
+    if (!m_bReadBackActive) {
+        m_pReadBackTimer->stop();
+        return;
+    }
+    if (!isClientConnected() || !m_bClientMasterPoll) {
+        stopReadBack(QStringLiteral("[客户端主站] 连接断开或已关闭主站, 停止读回远端回复区"), !isClientConnected());
+        return;
+    }
+    // 20261129 ZJH 远端为主站时回复可能直接写到本机: 本机回复触发已非 0 也算收到
+    if (m_pBank && m_pBank->getInt32(m_cfgReadBack.nAnsTrigAddr) != 0) {
+        stopReadBack(QString(), false);
+        return;
+    }
+    const qint64 nNow = m_tmMono.elapsed();
+    if (nNow - m_nReadBackStartMs >= m_cfgReadBack.nTimeoutMs) {
+        stopReadBack(QStringLiteral("[客户端主站] 读回远端 D%1×%2 超时 (%3 ms 内未读到回复触发 D%4 非 0), 停止读回")
+                         .arg(m_cfgReadBack.nReplyAddr).arg(m_cfgReadBack.nReplyCount)
+                         .arg(m_cfgReadBack.nTimeoutMs).arg(m_cfgReadBack.nAnsTrigAddr), true);
+        return;
+    }
+    // 20261129 ZJH 上一次读未应答: 不重发 (最多一个读回请求在途); 单次请求超时则作废, 重新发
+    for (auto it = m_deqPendingReads.begin(); it != m_deqPendingReads.end(); ++it) {
+        if (!it->bReadBack) {
+            continue;
+        }
+        if (nNow - it->nSentMs < m_cfgReadBack.nRequestTimeoutMs) {
+            return;
+        }
+        emit logMessage(QStringLiteral("[客户端主站] 读远端 D%1×%2 请求 %3 ms 无应答, 重发")
+                            .arg(it->nAddr).arg(it->nCount).arg(m_cfgReadBack.nRequestTimeoutMs), true);
+        m_deqPendingReads.erase(it);
+        break;
+    }
+    sendRead(m_cfgReadBack.nReplyAddr, m_cfgReadBack.nReplyCount, true);
+}
+
+void PlcServer::onClientReadData(const std::vector<uint16_t>& vecWords)
+{
+    if (m_deqPendingReads.empty()) {
+        return;  // 没有在途的读请求 (如已作废请求的迟到应答): 丢弃
+    }
+    const PendingRead req = m_deqPendingReads.front();
+    m_deqPendingReads.pop_front();
+    if (!m_pBank || vecWords.empty()) {
+        return;
+    }
+    std::vector<uint16_t> vecData(vecWords.begin(), vecWords.begin() + std::min<size_t>(vecWords.size(), static_cast<size_t>(req.nCount)));
+    if (req.bReadBack) {
+        // 20261129 ZJH 读回: 远端回复触发仍为 0 (视觉还没回) 时不写本机, 免得冲掉远端主站直接写给本机的值;
+        //   读到非 0 时整块写入 (回复码/目标与触发同一帧, 一致), 然后停止读回
+        const int nOff = m_cfgReadBack.nAnsTrigAddr - req.nAddr;
+        if (!m_bReadBackActive || nOff < 0 || nOff + 1 >= static_cast<int>(vecData.size())) {
+            return;
+        }
+        const uint32_t uAnsTrig = static_cast<uint32_t>(vecData[nOff]) | (static_cast<uint32_t>(vecData[nOff + 1]) << 16);
+        if (uAnsTrig == 0) {
+            return;
+        }
+    }
+    // 20261129 ZJH 内容不变时不写 (避免每 10ms 刷一次寄存器表)
+    std::vector<uint16_t> vecOld;
+    if (m_pBank->readWords(req.nAddr, static_cast<int>(vecData.size()), vecOld) && vecOld == vecData) {
+        // 不变
+    } else {
+        m_bUpdatingFromRemote = true;  // 本线程写, registersChanged 回调据此不回推远端
+        m_pBank->writeWords(req.nAddr, vecData);
+        m_bUpdatingFromRemote = false;
+    }
+    if (req.bReadBack) {
+        stopReadBack(m_bFrameLog ? QStringLiteral("[客户端主站] 读到远端回复触发 D%1 = %2, 停止读回")
+                                       .arg(m_cfgReadBack.nAnsTrigAddr).arg(m_pBank->getInt32(m_cfgReadBack.nAnsTrigAddr))
+                                 : QString(), false);
+    }
+}
+
+void PlcServer::onClientReadError()
+{
+    if (!m_deqPendingReads.empty()) {
+        const PendingRead req = m_deqPendingReads.front();
+        m_deqPendingReads.pop_front();
+        emit logMessage(QStringLiteral("[客户端主站] 远端拒绝读 D%1×%2 (错误应答)").arg(req.nAddr).arg(req.nCount), true);
+    }
 }
 
 void PlcServer::updatePushFlag()
@@ -218,15 +375,6 @@ void PlcServer::onReconnectTick()
     }
 }
 
-void PlcServer::onMasterPollTick()
-{
-    if (!isClientConnected() || !m_bClientMasterPoll) {
-        return;
-    }
-    // 20261026 ZJH 客户端主站定时读取远端 D150~D165 (视觉/远端PLC回复区)
-    clientSendRead(150, 16);
-}
-
 void PlcServer::onLocalRegistersChanged(int nAddr, int nCount)
 {
     if (!isClientConnected() || !m_bClientMasterPoll || m_bUpdatingFromRemote || nCount <= 0) {
@@ -239,6 +387,7 @@ void PlcServer::onLocalRegistersChanged(int nAddr, int nCount)
             break;  // 断线或越界, 后续分包不再发
         }
     }
+    checkReadBackTrigger(nAddr, nCount);  // 20261129 ZJH 写了触发: 开始/停止按需读回
 }
 
 bool PlcServer::clientSendWrite(int nStartAddr, int nWordCount)
@@ -260,15 +409,19 @@ bool PlcServer::clientSendWrite(int nStartAddr, int nWordCount)
 
 bool PlcServer::clientSendRead(int nStartAddr, int nWordCount)
 {
-    if (!isClientConnected() || nStartAddr < 0 || nWordCount <= 0) {
+    return sendRead(nStartAddr, nWordCount, false);
+}
+
+bool PlcServer::sendRead(int nStartAddr, int nWordCount, bool bReadBack)
+{
+    if (!isClientConnected() || !RegisterBank::isRangeValid(nStartAddr, nWordCount)) {
         return false;
     }
     const QByteArray baFrame = buildClientReadFrame(nStartAddr, nWordCount);
     if (baFrame.isEmpty()) {
         return false;
     }
-    m_nLastReadAddr = nStartAddr;
-    m_nLastReadCount = nWordCount;
+    m_deqPendingReads.push_back(PendingRead{ nStartAddr, nWordCount, bReadBack, m_tmMono.elapsed() });
     m_bLastReqWasWrite = false;
     m_pClientSocket->write(baFrame);
     return true;
@@ -387,7 +540,8 @@ void PlcServer::onDisconnected()
     }
     m_hashBuffers.remove(pSocket);  // 释放缓冲
     if (pSocket == m_pClientSocket) {
-        m_pPollTimer->stop();
+        m_deqPendingReads.clear();  // 20261129 ZJH 断线: 在途请求的应答不会再来
+        stopReadBack(QStringLiteral("[客户端主站] 连接断开, 停止读回远端回复区"), true);
         emit logMessage(QStringLiteral("[客户端模式] 与远端服务端断开连接 (正在等待自动重连...)"), true);
     } else {
         pSocket->deleteLater();     // 延迟删除 (仍在其信号处理中)
@@ -411,15 +565,15 @@ int PlcServer::tryConsumeClientResponse(const QByteArray& baBuffer)
             return -1;
         }
         const int nEndCode = u8(9) | (u8(10) << 8);
-        if (nEndCode == 0 && nDataLen > 2 && m_pBank) {
+        if (nEndCode == 0 && nDataLen > 2) {
             const int nWords = (nDataLen - 2) / 2;
             std::vector<uint16_t> vecWords(nWords);
             for (int i = 0; i < nWords; ++i) {
                 vecWords[i] = static_cast<uint16_t>(u8(11 + i * 2) | (u8(12 + i * 2) << 8));
             }
-            m_bUpdatingFromRemote = true;
-            m_pBank->writeWords(m_nLastReadAddr, vecWords);
-            m_bUpdatingFromRemote = false;
+            onClientReadData(vecWords);  // 20261129 ZJH 带数据 = 读应答 (写应答只有结束码)
+        } else if (nEndCode != 0 && !m_bLastReqWasWrite) {
+            onClientReadError();
         }
         return nTotal;
     }
@@ -439,15 +593,15 @@ int PlcServer::tryConsumeClientResponse(const QByteArray& baBuffer)
             return -1;
         }
         const int nEndCode = baBuffer.mid(18, 4).toInt(&bOk, 16);
-        if (bOk && nEndCode == 0 && nDataChars > 4 && m_pBank) {
+        if (bOk && nEndCode == 0 && nDataChars > 4) {
             const int nWords = (nDataChars - 4) / 4;
             std::vector<uint16_t> vecWords(nWords);
             for (int i = 0; i < nWords; ++i) {
                 vecWords[i] = static_cast<uint16_t>(baBuffer.mid(22 + i * 4, 4).toUInt(&bOk, 16));
             }
-            m_bUpdatingFromRemote = true;
-            m_pBank->writeWords(m_nLastReadAddr, vecWords);
-            m_bUpdatingFromRemote = false;
+            onClientReadData(vecWords);  // 20261129 ZJH 带数据 = 读应答
+        } else if (bOk && nEndCode != 0 && !m_bLastReqWasWrite) {
+            onClientReadError();
         }
         return nTotal;
     }
@@ -479,8 +633,13 @@ int PlcServer::tryConsumeClientResponse(const QByteArray& baBuffer)
         if (baBuffer[nEol] == '\r' && nEol + 1 < baBuffer.size() && baBuffer[nEol + 1] == '\n') {
             nLf = nEol + 1;
         }
+        // 20261129 ZJH 数字行 = 读应答 (按待应答读请求写入, 与最近一次是不是写无关); OK = 写应答; E 开头 = 错误
         const QString strLine = QString::fromLatin1(baBuffer.left(nEol)).trimmed();
-        if (!m_bLastReqWasWrite && strLine != QStringLiteral("OK") && !strLine.startsWith(QLatin1Char('E')) && m_pBank) {
+        if (strLine.startsWith(QLatin1Char('E'))) {
+            if (!m_bLastReqWasWrite) {
+                onClientReadError();
+            }
+        } else if (strLine != QStringLiteral("OK")) {
             const QStringList lstTokens = strLine.split(QLatin1Char(' '), Qt::SkipEmptyParts);
             std::vector<uint16_t> vecWords;
             for (const QString& strTok : lstTokens) {
@@ -491,9 +650,7 @@ int PlcServer::tryConsumeClientResponse(const QByteArray& baBuffer)
                 }
             }
             if (!vecWords.empty()) {
-                m_bUpdatingFromRemote = true;
-                m_pBank->writeWords(m_nLastReadAddr, vecWords);
-                m_bUpdatingFromRemote = false;
+                onClientReadData(vecWords);
             }
         }
         return nLf + 1;
@@ -509,7 +666,7 @@ int PlcServer::tryConsumeClientResponse(const QByteArray& baBuffer)
             return -1;
         }
         const uint8_t uFc = u8(7);
-        if (uFc == 0x03 && nTotal >= 9 && m_pBank) {
+        if (uFc == 0x03 && nTotal >= 9) {
             const int nBytes = u8(8);
             const int nWords = nBytes / 2;
             if (9 + nBytes <= nTotal) {
@@ -517,10 +674,12 @@ int PlcServer::tryConsumeClientResponse(const QByteArray& baBuffer)
                 for (int i = 0; i < nWords; ++i) {
                     vecWords[i] = static_cast<uint16_t>((u8(9 + i * 2) << 8) | u8(10 + i * 2));
                 }
-                m_bUpdatingFromRemote = true;
-                m_pBank->writeWords(m_nLastReadAddr, vecWords);
-                m_bUpdatingFromRemote = false;
+                onClientReadData(vecWords);
+            } else {
+                onClientReadError();
             }
+        } else if (uFc == 0x83) {
+            onClientReadError();  // 20261129 ZJH 读异常应答
         }
         return nTotal;
     }
