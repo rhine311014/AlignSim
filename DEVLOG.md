@@ -2,6 +2,22 @@
 
 ## [2026-11-29]
 
+### 05:30 - 用户决定落实: 客户端按需读回、不可达默认 9999、DPR 迁移提示 (分支 fix/review-20261129)
+- **修改文件**: `src/comm/PlcServer.h/.cpp`, `src/core/AppConfig.h/.cpp`, `src/gui/MainWindow.cpp`, `CMakeLists.txt`, `tests/test_plcserver.cpp`
+- **修改类型**: 修改
+- **修改内容**: 客户端主站模式写触发 D100 非 0 后每 10ms 读远端回复区 D150~D159, 读到回复触发非 0 整块写入本机并停止; 清触发 / 30s 超时 (红字) / 断线 / 取消主站即停; 单个读请求在途, 1s 无应答重发; 远端回复触发为 0 时不写本机; 读回值不回推。主动读改为待应答队列 (修复基恩士读应答在写之后被丢弃)。参数 `ClientReadBackConfig` (配置 `comm.readBack`)。删除 onMasterPollTick / m_pPollTimer 死代码与「待决定」注释; test_plcserver +4 例 (本地假被动服务端、端到端 handshake)
+- **关联功能**: PLC 通信 (客户端模式)
+
+- **修改文件**: `scripts/lib/handshake.lua`, `tests/test_lua.cpp`, `联调说明.md`
+- **修改类型**: 修改
+- **修改内容**: `moveFailCode` 默认 9999 (`hs.MOVE_FAIL_CODE`), `false` 恢复不回码旧行为, 非数字报错; 联调说明新增「2.1 客户端模式」; test_lua 更新 handshakeMoveFailed、新增 handshakeMoveFailCodeInvalid
+- **关联功能**: UVW 平台 / 视觉握手
+
+- **修改文件**: `src/core/AppConfig.h/.cpp`, `src/gui/MainWindow.h/.cpp`, `CMakeLists.txt`, `tests/test_config.cpp` (新增), `联调说明.md`
+- **修改类型**: 新增
+- **修改内容**: 配置新增 `ui.pxPerMmPhysical` 标记 (首次运行/新保存为 true, 旧配置无此键为 false); 启动时旧配置 + DPR ≠ 1 非阻塞弹一次提示, 给出对位/拾取 px/mm 建议值 (旧值 × DPR), 点「知道了」后写标记保存, 不自动改值; 100% 直接写标记; 判断与文字为纯函数 `AppConfig::dprMigrationAdvice` / `dprMigrationText`; 新增 test_config 5 例。ctest 11/11 (ASan/UBSan), test_plcserver TSan 无告警
+- **关联功能**: 相机拍屏标定 (旧现场升级)
+
 ### 03:50 - 代码审查修复 (分支 fix/review-20261129)
 - **修改文件**: `src/sim/PickScene.cpp`, `tests/test_scenes.cpp`
 - **修改类型**: 修改

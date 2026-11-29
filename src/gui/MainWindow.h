@@ -67,6 +67,7 @@ private:
     void updateServerUi();             // 刷新启停按钮/状态
     void flushLog();                   // 20261026 ZJH 把排队的日志一次性写入日志框
     void applyHotkeys();               // 20261108 ZJH 按配置注册/注销全局热键
+    void checkDprMigration();          // 20261129 ZJH 旧配置 + 缩放 ≠ 100% 时提示一次 px/mm 改按物理像素 (不自动改值)
 
     // 20261026 ZJH 待写入的日志行 (高频通信时合并写入, 避免每行一次 HTML 解析 + 重排)
     struct PendingLog {

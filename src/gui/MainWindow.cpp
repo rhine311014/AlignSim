@@ -32,6 +32,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenuBar>
+#include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScrollArea>
@@ -213,6 +214,9 @@ MainWindow::MainWindow(QWidget* pParent)
     // 20261024 ZJH 先读配置 (失败用默认值), 再创建核心对象
     QString strErr;
     const bool bLoaded = AppConfig::load(AppConfig::defaultPath(), m_settings, strErr);
+    if (!bLoaded) {
+        m_settings.bPxPerMmPhysical = true;  // 20261129 ZJH 首次运行或配置损坏: 用的是新版默认值, 不算旧配置
+    }
 
     m_pBank = new RegisterBank(this);
     m_pAlignStage = new Stage(QStringLiteral("align"), this);
@@ -241,6 +245,37 @@ MainWindow::MainWindow(QWidget* pParent)
     if (m_settings.bAutoStart) {
         onToggleServer();
     }
+    // 20261129 ZJH 窗口显示后再判断缩放 (此时才知道窗口所在屏的 DPR)
+    QTimer::singleShot(0, this, &MainWindow::checkDprMigration);
+}
+
+void MainWindow::checkDprMigration()
+{
+    const AppConfig::DprMigrationAdvice advice = AppConfig::dprMigrationAdvice(
+        m_settings.bPxPerMmPhysical, devicePixelRatioF(), m_pAlignScene->display().dPxPerMm, m_pPickScene->display().dPxPerMm);
+    if (advice.bMarkNow) {
+        m_settings.bPxPerMmPhysical = true;  // 100% 缩放: 新旧口径一致, 直接写标记
+        onSaveConfig();
+        return;
+    }
+    if (!advice.bPrompt) {
+        return;
+    }
+    const QString strText = AppConfig::dprMigrationText(advice);
+    appendLog(QStringLiteral("旧版配置 + 显示缩放 %1%: px/mm 现按物理像素, 旧现场需改为 旧值 × %2 (对位建议 %3, 拾取建议 %4)")
+                  .arg(advice.dDpr * 100.0, 0, 'f', 0).arg(advice.dDpr).arg(advice.dAlignNew, 0, 'f', 3).arg(advice.dPickNew, 0, 'f', 3), true);
+    // 20261129 ZJH 非阻塞弹框 (不挡 --run/--grab 等自动化); 点「知道了」(或 Esc/关闭) 后写标记并保存, 不再提示; 不改 px/mm
+    auto* pBox = new QMessageBox(QMessageBox::Information, QStringLiteral("px/mm 改按物理像素"), strText, QMessageBox::NoButton, this);
+    pBox->setAttribute(Qt::WA_DeleteOnClose);
+    pBox->setWindowModality(Qt::WindowModal);
+    QPushButton* pOk = pBox->addButton(QStringLiteral("知道了"), QMessageBox::AcceptRole);
+    pOk->setToolTip(QStringLiteral("确认已了解; 以后启动不再提示 (px/mm 不会被自动修改)"));
+    pBox->setEscapeButton(pOk);
+    connect(pBox, &QMessageBox::finished, this, [this] {
+        m_settings.bPxPerMmPhysical = true;
+        onSaveConfig();
+    });
+    pBox->open();
 }
 
 MainWindow::~MainWindow()

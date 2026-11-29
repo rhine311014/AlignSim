@@ -11,6 +11,7 @@
 #include <QJsonObject>
 #include <QSaveFile>
 #include <algorithm>
+#include <cmath>
 
 namespace {
 
@@ -260,6 +261,7 @@ bool load(const QString& strPath, AppSettings& s, QString& strErr)
     s.bBoardFullScreenAutoFit = board.value("fullScreenAutoFit").toBool(s.bBoardFullScreenAutoFit);  // 20261129 ZJH 缺省 = 旧行为 (铺满)
 
     s.bViewYDown = ui.value("viewYDown").toBool(s.bViewYDown);
+    s.bPxPerMmPhysical = ui.value("pxPerMmPhysical").toBool(false);  // 20261129 ZJH 没有这个键 = 旧版配置
     s.nRegisterViewStart = ui.value("registerStart").toInt(s.nRegisterViewStart);
     // 20261108 ZJH 小窗模式; 没有 "mini" 节点 (旧配置) 时保留默认常用脚本
     const QJsonObject mini = root.value("mini").toObject();
@@ -329,7 +331,8 @@ bool save(const QString& strPath, const AppSettings& s, QString& strErr)
         { "margin", s.calibBoard.nMarginPitch }, { "invert", s.calibBoard.bInvert },
         { "pixelPitchMm", s.dBoardPixelPitchMm }, { "printPitchMm", s.dBoardPrintPitchMm },
         { "fullScreenAutoFit", s.bBoardFullScreenAutoFit } };
-    root["ui"] = QJsonObject{ { "viewYDown", s.bViewYDown }, { "registerStart", s.nRegisterViewStart } };
+    root["ui"] = QJsonObject{ { "viewYDown", s.bViewYDown }, { "registerStart", s.nRegisterViewStart },
+                              { "pxPerMmPhysical", s.bPxPerMmPhysical } };
     root["mini"] = QJsonObject{ { "favorites", QJsonArray::fromStringList(s.lstMiniFavorites) },
                                 { "stayOnTop", s.bMiniStayOnTop }, { "hotkeys", s.bGlobalHotkeys },
                                 { "x", s.rcMini.x() }, { "y", s.rcMini.y() },
@@ -347,6 +350,51 @@ bool save(const QString& strPath, const AppSettings& s, QString& strErr)
         return false;
     }
     return true;  // 返回保存成功
+}
+
+DprMigrationAdvice dprMigrationAdvice(bool bPhysicalMarker, double dDpr, double dAlignPxPerMm, double dPickPxPerMm)
+{
+    DprMigrationAdvice advice;
+    advice.dDpr = dDpr;
+    advice.dAlignOld = dAlignPxPerMm;
+    advice.dPickOld = dPickPxPerMm;
+    advice.dAlignNew = dAlignPxPerMm * dDpr;
+    advice.dPickNew = dPickPxPerMm * dDpr;
+    if (bPhysicalMarker) {
+        return advice;  // 已是新口径或已确认过: 什么都不做
+    }
+    if (!std::isfinite(dDpr) || dDpr <= 0.0) {
+        return advice;  // 读不到有效缩放: 不能判断, 下次启动再判
+    }
+    // 20261129 ZJH 100% 缩放 (DPR = 1): 新旧口径相同, 不提示, 直接写标记
+    if (std::abs(dDpr - 1.0) < 1e-3) {
+        advice.bMarkNow = true;
+        return advice;
+    }
+    advice.bPrompt = true;
+    return advice;
+}
+
+QString dprMigrationText(const DprMigrationAdvice& a)
+{
+    // 20261129 ZJH 数值最多 3 位小数 (与 px/mm 输入框一致), 去掉末尾 0
+    const auto num = [](double d) {
+        QString str = QString::number(d, 'f', 3);
+        while (str.contains(QLatin1Char('.')) && (str.endsWith(QLatin1Char('0')) || str.endsWith(QLatin1Char('.')))) {
+            str.chop(1);
+        }
+        return str;
+    };
+    return QStringLiteral("检测到当前屏幕显示缩放为 %1%（缩放倍数 %2）。\n\n"
+                          "新版的 px/mm 按物理屏幕像素计算，不再随 Windows 显示缩放变化；"
+                          "旧版在缩放屏上实际按 px/mm × 缩放倍数的物理像素绘制。\n"
+                          "本配置由旧版保存。旧现场若要保持屏上比例不变（已做的标定继续有效），"
+                          "需要把 px/mm 改为 旧值 × %2：\n\n"
+                          "    对位 px/mm：%3 → 建议改为 %4\n"
+                          "    拾取 px/mm：%5 → 建议改为 %6\n\n"
+                          "软件不会自动修改，请到「对位模拟」「大视野拾取」页手动修改，或按新口径重新标定。\n"
+                          "点「知道了」后不再提示。")
+        .arg(num(a.dDpr * 100.0), num(a.dDpr), num(a.dAlignOld), num(a.dAlignNew), num(a.dPickOld), num(a.dPickNew));
 }
 
 }  // namespace AppConfig
