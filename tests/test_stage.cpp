@@ -152,6 +152,46 @@ private slots:
         QVERIFY(std::abs(stage.commandedPose().dThetaDeg - 1.0) < 1e-9);  // 指令位姿不变
     }
 
+    void uvwForwardFailRejectsMove()
+    {
+        // 20261129 ZJH UVW 目标轴值超出可达范围 (正解不收敛): 拒绝移动, 指令/实际轴值与两套位姿都保持原样
+        Stage stage(QStringLiteral("s"));
+        StageGeometry geo;
+        geo.eType = StageType::UVW;
+        stage.setGeometry(geo);
+        StageErrorModel err;
+        err.bEnabled = true;
+        err.dRepeatUm = 2.0;
+        err.nSeed = 7;
+        stage.setErrorModel(err);
+        QVERIFY(stage.movePoseAbs(Pose{ 1.0, 2.0, 0.5 }));
+        const AxisValues axesBefore = stage.axes();
+        const AxisValues actualBefore = stage.actualAxes();
+        const Pose poseCmdBefore = stage.commandedPose();
+        const Pose poseBefore = stage.pose();
+        int nChanged = 0;
+        connect(&stage, &Stage::changed, &stage, [&nChanged] { ++nChanged; });
+        QVERIFY(!stage.moveAxesAbs(AxisValues{ 100.0, -100.0, 100.0 }));
+        QVERIFY(!stage.moveAxesRel(AxisValues{ 100.0, -100.0, 100.0 }));
+        QCOMPARE(nChanged, 0);  // 失败不发 changed
+        QVERIFY(stage.isPoseValid());
+        QCOMPARE(stage.axes().dA1, axesBefore.dA1);
+        QCOMPARE(stage.axes().dA3, axesBefore.dA3);
+        QCOMPARE(stage.actualAxes().dA2, actualBefore.dA2);
+        QCOMPARE(stage.commandedPose().dX, poseCmdBefore.dX);
+        QCOMPARE(stage.commandedPose().dThetaDeg, poseCmdBefore.dThetaDeg);
+        QCOMPARE(stage.pose().dY, poseBefore.dY);
+        // 20261129 ZJH 失败的移动不消耗随机序列: 与从未尝试失败移动的平台结果一致 (同种子可复现)
+        QVERIFY(stage.movePoseAbs(Pose{ 0.0, 0.0, 0.0 }));
+        Stage stageRef(QStringLiteral("r"));
+        stageRef.setGeometry(geo);
+        stageRef.setErrorModel(err);
+        QVERIFY(stageRef.movePoseAbs(Pose{ 1.0, 2.0, 0.5 }));
+        QVERIFY(stageRef.movePoseAbs(Pose{ 0.0, 0.0, 0.0 }));
+        QCOMPARE(stage.actualAxes().dA1, stageRef.actualAxes().dA1);
+        QCOMPARE(stage.actualAxes().dA3, stageRef.actualAxes().dA3);
+    }
+
     void geometryChangeKeepsModel()
     {
         Stage stage(QStringLiteral("s"));

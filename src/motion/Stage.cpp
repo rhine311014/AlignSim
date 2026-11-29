@@ -72,6 +72,7 @@ void Stage::setErrorModel(const StageErrorModel& err)
         m_err.dSpeedDegPerS = std::max(0.0, m_err.dSpeedDegPerS);
         m_err.nSettleMs = std::max(0, m_err.nSettleMs);
         rebuildActualLocked();
+        // 20261129 ZJH 新误差模型下当前位置正解失败时回滚到旧实际轴值 (轴值不变, 仍可再移动)
         applyMoveLocked(m_axes);  // 按当前指令位置重算实际位置
     }
     emit changed();
@@ -117,8 +118,20 @@ bool Stage::isAngleAxis(int nIndex) const
     return m_pKin->isAngleAxis(nIndex);
 }
 
-void Stage::applyMoveLocked(const AxisValues& axesNew)
+bool Stage::applyMoveLocked(const AxisValues& axesNew)
 {
+    // 20261129 ZJH 备份移动前状态: 正解失败时整体回滚 (原先 m_axes 已改而位姿缓存是旧值, pose 模式回写旧位姿, 脚本照常回"移动完成")
+    const AxisValues axesOld = m_axes;
+    const AxisValues actualOld = m_actualAxes;
+    double arrBacklashOld[3];
+    double arrNoiseOld[3];
+    std::copy(std::begin(m_arrBacklash), std::end(m_arrBacklash), arrBacklashOld);
+    std::copy(std::begin(m_arrNoise), std::end(m_arrNoise), arrNoiseOld);
+    const std::mt19937 rngOld = m_rng;  // 随机序列也回滚, 保证同种子同操作序列可复现
+    const Pose poseCmdOld = m_poseCmd;
+    const Pose poseOld = m_pose;
+    const bool bValidOld = m_bPoseValid;
+
     const double arrOld[3] = { m_axes.dA1, m_axes.dA2, m_axes.dA3 };     // 旧指令
     const double arrNew[3] = { axesNew.dA1, axesNew.dA2, axesNew.dA3 };  // 新指令
     double arrAct[3] = { arrNew[0], arrNew[1], arrNew[2] };              // 实际轴值
@@ -144,51 +157,79 @@ void Stage::applyMoveLocked(const AxisValues& axesNew)
         }
     }
     m_actualAxes = AxisValues{ arrAct[0], arrAct[1], arrAct[2] };
-    updatePosesLocked();
+    if (updatePosesLocked()) {
+        return true;  // 移动成功
+    }
+    // 20261129 ZJH 正解失败: 回滚, 平台停在原位
+    m_axes = axesOld;
+    m_actualAxes = actualOld;
+    std::copy(std::begin(arrBacklashOld), std::end(arrBacklashOld), m_arrBacklash);
+    std::copy(std::begin(arrNoiseOld), std::end(arrNoiseOld), m_arrNoise);
+    m_rng = rngOld;
+    m_poseCmd = poseCmdOld;
+    m_pose = poseOld;
+    m_bPoseValid = bValidOld;
+    return false;  // 拒绝移动
 }
 
-void Stage::moveAxesAbs(const AxisValues& axes)
+bool Stage::moveAxesAbs(const AxisValues& axes)
 {
+    bool bOk = false;
     {
         QMutexLocker locker(&m_mutex);
-        applyMoveLocked(axes);  // 绝对移动: 直接设指令轴值
+        bOk = applyMoveLocked(axes);  // 绝对移动: 直接设指令轴值
     }
-    emit changed();
+    if (bOk) {
+        emit changed();
+    }
+    return bOk;  // 返回是否移动
 }
 
-void Stage::moveAxesRel(const AxisValues& delta)
+bool Stage::moveAxesRel(const AxisValues& delta)
 {
+    bool bOk = false;
     {
         QMutexLocker locker(&m_mutex);
         // 20261024 ZJH 相对移动: 指令轴值累加
-        applyMoveLocked(AxisValues{ m_axes.dA1 + delta.dA1, m_axes.dA2 + delta.dA2, m_axes.dA3 + delta.dA3 });
+        bOk = applyMoveLocked(AxisValues{ m_axes.dA1 + delta.dA1, m_axes.dA2 + delta.dA2, m_axes.dA3 + delta.dA3 });
     }
-    emit changed();
+    if (bOk) {
+        emit changed();
+    }
+    return bOk;
 }
 
-void Stage::movePoseAbs(const Pose& pose)
+bool Stage::movePoseAbs(const Pose& pose)
 {
+    bool bOk = false;
     {
         QMutexLocker locker(&m_mutex);
-        applyMoveLocked(m_pKin->poseToAxes(pose));  // 标称逆解 (PLC 只知道标称几何)
+        bOk = applyMoveLocked(m_pKin->poseToAxes(pose));  // 标称逆解 (PLC 只知道标称几何)
     }
-    emit changed();
+    if (bOk) {
+        emit changed();
+    }
+    return bOk;
 }
 
-void Stage::movePoseRel(const Pose& delta)
+bool Stage::movePoseRel(const Pose& delta)
 {
+    bool bOk = false;
     {
         QMutexLocker locker(&m_mutex);
         // 20261024 ZJH 位姿相对移动: 在当前**指令**位姿上叠加 (PLC 不知道实际误差)
         const Pose poseNew{ m_poseCmd.dX + delta.dX, m_poseCmd.dY + delta.dY, m_poseCmd.dThetaDeg + delta.dThetaDeg };
-        applyMoveLocked(m_pKin->poseToAxes(poseNew));
+        bOk = applyMoveLocked(m_pKin->poseToAxes(poseNew));
     }
-    emit changed();
+    if (bOk) {
+        emit changed();
+    }
+    return bOk;
 }
 
-void Stage::home()
+bool Stage::home()
 {
-    moveAxesAbs(AxisValues{});  // 指令轴值全 0
+    return moveAxesAbs(AxisValues{});  // 指令轴值全 0
 }
 
 AxisValues Stage::axesForPose(const Pose& pose) const
@@ -258,7 +299,7 @@ double Stage::mapAngleFromHome(double dAngleDeg) const
     return dAngleDeg + m_pose.dThetaDeg;  // 角度随实际转角叠加
 }
 
-void Stage::updatePosesLocked()
+bool Stage::updatePosesLocked()
 {
     bool bOkCmd = true;  // 指令正解结果
     bool bOkAct = true;  // 实际正解结果
@@ -279,4 +320,5 @@ void Stage::updatePosesLocked()
     if (bOkAct) {
         m_pose = poseAct;
     }
+    return m_bPoseValid;  // 返回两套正解是否都成功
 }

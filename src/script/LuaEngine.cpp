@@ -258,7 +258,8 @@ void sleepInterruptible(lua_State* L, double dMs)
 
 // 20261025 ZJH 带运动耗时的移动 (误差模型开启且设置了速度时插补移动, 到位后等整定时间; 否则瞬间到位)
 // 插补步长约 20ms, 视觉若在运动中拍照会看到中间位置 —— 与真机一致
-void moveTimed(lua_State* L, Stage* pStage, const AxisValues& target)
+// 20261129 ZJH 返回 false = 某一步正解失败 (UVW 超出可达范围): 平台停在最后一个有效位置, 不等整定, 由脚本据此报异常
+bool moveTimed(lua_State* L, Stage* pStage, const AxisValues& target)
 {
     const StageErrorModel err = pStage->errorModel();
     const AxisValues start = pStage->axes();
@@ -275,8 +276,10 @@ void moveTimed(lua_State* L, Stage* pStage, const AxisValues& target)
     const int nSteps = std::max(1, static_cast<int>(std::ceil(dDurationMs / 20.0)));  // 插补步数
     for (int k = 1; k <= nSteps; ++k) {  // 逐步插补 (nSteps=1 即瞬间到位)
         const double dFrac = static_cast<double>(k) / nSteps;
-        pStage->moveAxesAbs(AxisValues{ start.dA1 + arrDelta[0] * dFrac, start.dA2 + arrDelta[1] * dFrac,
-                                        start.dA3 + arrDelta[2] * dFrac });
+        if (!pStage->moveAxesAbs(AxisValues{ start.dA1 + arrDelta[0] * dFrac, start.dA2 + arrDelta[1] * dFrac,
+                                             start.dA3 + arrDelta[2] * dFrac })) {
+            return false;  // 正解失败, 拒绝移动
+        }
         if (nSteps > 1) {
             sleepInterruptible(L, dDurationMs / nSteps);
         }
@@ -285,6 +288,14 @@ void moveTimed(lua_State* L, Stage* pStage, const AxisValues& target)
     if (err.bEnabled && err.nSettleMs > 0) {
         sleepInterruptible(L, err.nSettleMs);
     }
+    return true;  // 到位
+}
+
+// 20261129 ZJH 移动类 Lua 函数统一返回 1 个布尔值 (true=到位, false=正解失败被拒绝)
+int pushMoveResult(lua_State* L, bool bOk)
+{
+    lua_pushboolean(L, bOk ? 1 : 0);
+    return 1;
 }
 
 // 20261025 ZJH 位姿相对量 → 指令轴目标 (叠加在当前指令位姿上)
@@ -301,21 +312,20 @@ AxisValues targetForAxesRel(Stage* pStage, const AxisValues& delta)
     return AxisValues{ now.dA1 + delta.dA1, now.dA2 + delta.dA2, now.dA3 + delta.dA3 };
 }
 
-int luaMoveAbsInt32(lua_State* L) { Stage* p = checkStage(L); moveTimed(L, p, readAxesFromRegs(L, p, true)); return 0; }
-int luaMoveAbsFloat(lua_State* L) { Stage* p = checkStage(L); moveTimed(L, p, readAxesFromRegs(L, p, false)); return 0; }
-int luaMoveRelInt32(lua_State* L) { Stage* p = checkStage(L); moveTimed(L, p, targetForAxesRel(p, readAxesFromRegs(L, p, true))); return 0; }
-int luaMoveRelFloat(lua_State* L) { Stage* p = checkStage(L); moveTimed(L, p, targetForAxesRel(p, readAxesFromRegs(L, p, false))); return 0; }
-int luaMovePoseAbsInt32(lua_State* L) { Stage* p = checkStage(L); moveTimed(L, p, p->axesForPose(readPoseFromRegs(L, p, true))); return 0; }
-int luaMovePoseAbsFloat(lua_State* L) { Stage* p = checkStage(L); moveTimed(L, p, p->axesForPose(readPoseFromRegs(L, p, false))); return 0; }
-int luaMovePoseRelInt32(lua_State* L) { Stage* p = checkStage(L); moveTimed(L, p, targetForPoseRel(p, readPoseFromRegs(L, p, true))); return 0; }
-int luaMovePoseRelFloat(lua_State* L) { Stage* p = checkStage(L); moveTimed(L, p, targetForPoseRel(p, readPoseFromRegs(L, p, false))); return 0; }
+int luaMoveAbsInt32(lua_State* L) { Stage* p = checkStage(L); return pushMoveResult(L, moveTimed(L, p, readAxesFromRegs(L, p, true))); }
+int luaMoveAbsFloat(lua_State* L) { Stage* p = checkStage(L); return pushMoveResult(L, moveTimed(L, p, readAxesFromRegs(L, p, false))); }
+int luaMoveRelInt32(lua_State* L) { Stage* p = checkStage(L); return pushMoveResult(L, moveTimed(L, p, targetForAxesRel(p, readAxesFromRegs(L, p, true)))); }
+int luaMoveRelFloat(lua_State* L) { Stage* p = checkStage(L); return pushMoveResult(L, moveTimed(L, p, targetForAxesRel(p, readAxesFromRegs(L, p, false)))); }
+int luaMovePoseAbsInt32(lua_State* L) { Stage* p = checkStage(L); return pushMoveResult(L, moveTimed(L, p, p->axesForPose(readPoseFromRegs(L, p, true)))); }
+int luaMovePoseAbsFloat(lua_State* L) { Stage* p = checkStage(L); return pushMoveResult(L, moveTimed(L, p, p->axesForPose(readPoseFromRegs(L, p, false)))); }
+int luaMovePoseRelInt32(lua_State* L) { Stage* p = checkStage(L); return pushMoveResult(L, moveTimed(L, p, targetForPoseRel(p, readPoseFromRegs(L, p, true)))); }
+int luaMovePoseRelFloat(lua_State* L) { Stage* p = checkStage(L); return pushMoveResult(L, moveTimed(L, p, targetForPoseRel(p, readPoseFromRegs(L, p, false)))); }
 
 int luaMovePoseBy(lua_State* L)
 {
     Stage* pStage = checkStage(L);
     const Pose delta{ luaL_checknumber(L, 1), luaL_checknumber(L, 2), luaL_checknumber(L, 3) };
-    moveTimed(L, pStage, targetForPoseRel(pStage, delta));
-    return 0;
+    return pushMoveResult(L, moveTimed(L, pStage, targetForPoseRel(pStage, delta)));
 }
 
 // 20261024 ZJH 写当前轴值
@@ -349,21 +359,18 @@ int luaWritePoseFloat(lua_State* L) { return writePose(L, false); }
 int luaMoveTo(lua_State* L)
 {
     Stage* pStage = checkStage(L);
-    moveTimed(L, pStage, AxisValues{ luaL_checknumber(L, 1), luaL_checknumber(L, 2), luaL_checknumber(L, 3) });
-    return 0;
+    return pushMoveResult(L, moveTimed(L, pStage, AxisValues{ luaL_checknumber(L, 1), luaL_checknumber(L, 2), luaL_checknumber(L, 3) }));
 }
 
 int luaMoveBy(lua_State* L)
 {
     Stage* pStage = checkStage(L);
-    moveTimed(L, pStage, targetForAxesRel(pStage, AxisValues{ luaL_checknumber(L, 1), luaL_checknumber(L, 2), luaL_checknumber(L, 3) }));
-    return 0;
+    return pushMoveResult(L, moveTimed(L, pStage, targetForAxesRel(pStage, AxisValues{ luaL_checknumber(L, 1), luaL_checknumber(L, 2), luaL_checknumber(L, 3) })));
 }
 
 int luaHome(lua_State* L)
 {
-    moveTimed(L, checkStage(L), AxisValues{});
-    return 0;
+    return pushMoveResult(L, moveTimed(L, checkStage(L), AxisValues{}));
 }
 
 // 20261025 ZJH 旋转中心当前世界坐标; 参数 "nominal" (默认, PLC/视觉以为的) | "actual" (真值)
@@ -604,8 +611,7 @@ int luaMoveNozzleTo(lua_State* L)
     PickScene* pPickScene = pTask->ctx.pPickScene;
     Stage* pHead = pPickScene->head();
     const Pose headPose = pPickScene->headPoseForNozzleTarget(nNozzle, targetPose);
-    moveTimed(L, pHead, pHead->axesForPose(headPose));
-    return 0;
+    return pushMoveResult(L, moveTimed(L, pHead, pHead->axesForPose(headPose)));  // 20261129 ZJH 返回是否到位
 }
 
 int luaGetProductCount(lua_State* L)

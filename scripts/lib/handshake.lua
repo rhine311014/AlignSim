@@ -27,6 +27,8 @@
 --   name       记录文件名后缀
 --   regs       寄存器地址覆盖表, 见下方 DEFAULT_REGS
 --   onMoved    每次移动完成后的回调 function(nIndex)
+--   moveFailCode  目标不可达 (UVW 正解失败, 平台拒绝移动) 时回给视觉的指令码 (默认 nil: 不回"移动完成", 直接结束让视觉超时);
+--                 设置后写入指令码 + 参数1=0 并保持触发, 由视觉读到后自行处理 (码值按视觉软件约定填写)
 -- 返回: ok (是否正常完成), nMoves (移动次数), strMsg (结果说明)
 
 local M = {}
@@ -62,12 +64,13 @@ local function writePos(regs, mode)
 end
 
 -- 20261025 ZJH 按视觉下发的目标移动
+-- 20261129 ZJH 返回 true=到位, false=目标不可达被平台拒绝 (位置不变)
 local function moveToTarget(regs, mode, relative)
     local t = regs.target
     if mode == "pose" then
-        if relative then MovePoseRelInt32(t[1], t[2], t[3]) else MovePoseAbsInt32(t[1], t[2], t[3]) end
+        if relative then return MovePoseRelInt32(t[1], t[2], t[3]) else return MovePoseAbsInt32(t[1], t[2], t[3]) end
     else
-        if relative then MoveRelativeInt32(t[1], t[2], t[3]) else MoveAbsInt32(t[1], t[2], t[3]) end
+        if relative then return MoveRelativeInt32(t[1], t[2], t[3]) else return MoveAbsInt32(t[1], t[2], t[3]) end
     end
 end
 
@@ -115,6 +118,7 @@ function M.run(opt)
 
     local nMoves = 0
     local ok, msg = false, ""
+    local moveFailed = false                            -- 20261129 ZJH 是否因目标不可达结束
     while true do
         if not waitAnswer(regs, timeoutMs, pollMs) then
             msg = IsLoopValid() and string.format("等待视觉回复超时 (%d ms)", timeoutMs) or "脚本被停止"
@@ -125,7 +129,13 @@ function M.run(opt)
         sleep(50)                                       -- 等视觉把回复码和目标写全
         local ans = GetInt32(regs.ansCode)
         if ans == moveCode then
-            moveToTarget(regs, mode, relative)
+            -- 20261129 ZJH 目标不可达: 不能回"移动完成" (原先位置没变也照常回复, 视觉误以为到位)
+            if not moveToTarget(regs, mode, relative) then
+                msg = string.format("移动失败: 第 %d 次目标 (%d, %d, %d) 平台不可达 (正解失败), 未移动",
+                                    nMoves + 1, GetInt32(regs.target[1]), GetInt32(regs.target[2]), GetInt32(regs.target[3]))
+                moveFailed = true
+                break
+            end
             sleep(settleMs)
             writePos(regs, mode)
             nMoves = nMoves + 1
@@ -151,7 +161,14 @@ function M.run(opt)
     if opt.record then
         CalibEnd()
     end
-    SetInt32(regs.trig, 0)
+    -- 20261129 ZJH 目标不可达且指定了异常码: 回异常码并保持触发, 让视觉读到; 否则清触发 (视觉等不到"移动完成"会超时)
+    if moveFailed and opt.moveFailCode then
+        SetInt32(regs.cmd, opt.moveFailCode)
+        SetInt32(regs.p1, 0)
+        SetInt32(regs.trig, 1)
+    else
+        SetInt32(regs.trig, 0)
+    end
     Log("握手结束: " .. msg)
     return ok, nMoves, msg
 end

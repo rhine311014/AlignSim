@@ -42,13 +42,14 @@ public:
     bool isAngleAxis(int nIndex) const;
 
     // 20261024 ZJH 轴空间运动 (XYD: X/Y/D; UVW: U/V/W), 参数为指令值
-    void moveAxesAbs(const AxisValues& axes);
-    void moveAxesRel(const AxisValues& delta);
-    // 20261024 ZJH 位姿空间运动 (按标称运动学逆解成指令轴值, 与 PLC 的做法一致)
-    void movePoseAbs(const Pose& pose);
-    void movePoseRel(const Pose& delta);
+    // 20261129 ZJH 返回 false = 目标处正解失败 (UVW 超出可达范围/几何奇异): 拒绝这次移动, 轴值与位姿保持原样
+    bool moveAxesAbs(const AxisValues& axes);
+    bool moveAxesRel(const AxisValues& delta);
+    // 20261024 ZJH 位姿空间运动 (按标称运动学逆解成指令轴值, 与 PLC 的做法一致); 返回值同上
+    bool movePoseAbs(const Pose& pose);
+    bool movePoseRel(const Pose& delta);
     // 20261024 ZJH 回原点 (指令轴值全 0)
-    void home();
+    bool home();
     // 20261025 ZJH 位姿 → 指令轴值 (标称运动学), 供脚本插补运动用
     AxisValues axesForPose(const Pose& pose) const;
 
@@ -71,8 +72,10 @@ signals:
 
 private:
     void rebuildActualLocked();               // 由标称几何 + 误差模型重建实际运动学 (调用方须持锁)
-    void applyMoveLocked(const AxisValues& axesNew);  // 设新指令轴值, 更新间隙状态/随机误差/实际位置 (须持锁)
-    void updatePosesLocked();                 // 由指令/实际轴值刷新两套位姿缓存 (须持锁)
+    // 设新指令轴值, 更新间隙状态/随机误差/实际位置 (须持锁);
+    // 20261129 ZJH 指令或实际正解失败时回滚全部状态并返回 false
+    bool applyMoveLocked(const AxisValues& axesNew);
+    bool updatePosesLocked();                 // 由指令/实际轴值刷新两套位姿缓存 (须持锁); 返回两套正解是否都成功
 
     QString m_strName;                               // 平台名称 (align / pick)
     mutable QMutex m_mutex;                          // 保护下列成员

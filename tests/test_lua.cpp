@@ -237,6 +237,75 @@ private slots:
         QVERIFY2(bFinishedOk, qPrintable(strFinishErr));
     }
 
+    void moveRejectedWhenUnreachable()
+    {
+        // 20261129 ZJH UVW 目标超出可达范围: 移动函数返回 false, 平台不动; 正常目标返回 true
+        Fixture fx;
+        StageGeometry geo;
+        geo.eType = StageType::UVW;
+        fx.alignStage.setGeometry(geo);
+        fx.bank.setInt32(10, 100000);   // 100mm (单位 10^-3)
+        fx.bank.setInt32(12, -100000);
+        fx.bank.setInt32(14, 100000);
+        QString strErr;
+        QVERIFY2(runSync(fx, "assert(MoveTo(1, -1, 1) == true)\n"
+                             "assert(MoveTo(100, -100, 100) == false)\n"
+                             "assert(MoveAbsInt32('D10', 'D12', 'D14') == false)\n"
+                             "assert(MoveBy(99, -101, 99) == false)\n"
+                             "assert(MovePoseBy(0.5, 0, 0) == true)\n"
+                             "local a1 = GetAxes()\n"
+                             "SetFloat('D400', a1)\n", strErr), qPrintable(strErr));
+        QVERIFY(std::abs(fx.bank.getFloat(400)) < 5.0f);  // 失败的移动都没生效 (平台仍在 1mm 附近)
+        QVERIFY(fx.alignStage.isPoseValid());
+    }
+
+    void handshakeMoveFailed()
+    {
+        // 20261129 ZJH 视觉下发不可达目标: 不回"移动完成", run 返回 false + 原因; 指定 moveFailCode 时回该码并保持触发
+        Fixture fx;
+        StageGeometry geo;
+        geo.eType = StageType::UVW;
+        fx.alignStage.setGeometry(geo);
+        bool bFinishedOk = false;
+        QString strFinishErr;
+        const QMetaObject::Connection conn = connect(&fx.engine, &LuaEngine::scriptFinished, &fx.engine,
+                [&](const QString&, bool b, const QString& e) { bFinishedOk = b; strFinishErr = e; }, Qt::DirectConnection);
+        auto replyUnreachable = [&fx] {
+            fx.bank.setInt32(154, 100000);
+            fx.bank.setInt32(156, -100000);
+            fx.bank.setInt32(158, 100000);
+            fx.bank.setInt32(152, 101);
+            fx.bank.setInt32(150, 1);
+        };
+        QString strErr;
+        QVERIFY(fx.engine.start(QStringLiteral("fail"),
+                                "local hs = require('handshake')\n"
+                                "local ok, n, msg = hs.run{ cmd = 10 }\n"
+                                "SetInt32('D400', ok and 1 or 0)\n"
+                                "assert(not ok and msg:find('移动失败'), msg)\n", strErr));
+        QVERIFY(waitFor([&] { return fx.bank.getInt32(100) == 1 && fx.bank.getInt32(102) == 10; }));
+        replyUnreachable();
+        QVERIFY(fx.engine.waitForDone(3000));
+        QVERIFY2(bFinishedOk, qPrintable(strFinishErr));
+        QCOMPARE(fx.bank.getInt32(400), 0);
+        QCOMPARE(fx.bank.getInt32(102), 10);  // 没有回"移动完成" (101)
+        QCOMPARE(fx.bank.getInt32(100), 0);
+        QCOMPARE(fx.alignStage.axes().dA1, 0.0);
+        // 20261129 ZJH 指定异常码: 写入指令码并保持触发, 让视觉读到
+        fx.bank.setInt32(150, 0);
+        QVERIFY(fx.engine.start(QStringLiteral("failcode"),
+                                "local hs = require('handshake')\n"
+                                "local ok, n, msg = hs.run{ cmd = 10, moveFailCode = 199 }\n"
+                                "assert(not ok and msg:find('移动失败'), msg)\n", strErr));
+        QVERIFY(waitFor([&] { return fx.bank.getInt32(100) == 1 && fx.bank.getInt32(102) == 10; }));
+        replyUnreachable();
+        QVERIFY(fx.engine.waitForDone(3000));
+        QVERIFY2(bFinishedOk, qPrintable(strFinishErr));
+        QCOMPARE(fx.bank.getInt32(102), 199);
+        QCOMPARE(fx.bank.getInt32(100), 1);
+        QObject::disconnect(conn);
+    }
+
     void verifyIdealNoError()
     {
         // 20261025 ZJH 无误差 + 理想视觉: 随机来料偏差下残差应≈0, 合格率 100%, 报告含统计行
