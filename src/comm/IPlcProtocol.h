@@ -17,7 +17,8 @@ public:
     enum class FrameStatus {
         Incomplete,  // 数据不足一帧, 等待更多数据
         Complete,    // 切出一帧, nLen = 帧长度
-        Garbage      // 缓冲区开头是无法识别的垃圾数据, nLen = 需要丢弃的字节数
+        Garbage,     // 缓冲区开头是无法识别的垃圾数据, nLen = 需要丢弃的字节数
+        Skip         // 20261129 ZJH 帧间分隔符 (如 CRLF 结尾残留的 LF), 静默丢弃 nLen 字节, 不算异常
     };
 
     virtual ~IPlcProtocol() = default;

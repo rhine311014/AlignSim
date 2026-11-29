@@ -9,6 +9,7 @@
 #include <QHash>
 #include <QObject>
 #include <QTcpServer>
+#include <atomic>
 #include <memory>
 
 class QTcpSocket;
@@ -64,6 +65,7 @@ private slots:
     void onReconnectTick();     // [客户端] 断线自动重连定时尝试
     void onMasterPollTick();    // [客户端] 主站定时轮询远端握手寄存器
     void onLocalRegistersChanged(int nAddr, int nCount);  // [客户端] 本机寄存器变化时主动推送远端
+    void onGarbageLogTick();    // 20261129 ZJH 垃圾数据日志限频窗口结束: 汇总窗口内被合并的字节数
 
 private:
     // 20261024 ZJH 把报文转成日志文本: ASCII 协议显示可读文本, 二进制显示十六进制
@@ -72,6 +74,10 @@ private:
     int tryConsumeClientResponse(const QByteArray& baBuffer);
     QByteArray buildClientReadFrame(int nAddr, int nCount) const;
     QByteArray buildClientWriteFrame(int nAddr, int nCount) const;
+    // 20261129 ZJH 本机寄存器变化是否推送远端 (客户端模式 + 运行中 + 勾选改值写远端), 主线程改、任意线程读
+    void updatePushFlag();
+    // 20261129 ZJH 记录一次 onReadyRead 内合并的垃圾数据 (限频: 1 秒内只记 1 条, 其余汇总)
+    void noteGarbage(const QByteArray& baPreview, int nBytes);
 
     RegisterBank* m_pBank = nullptr;                // 共享寄存器区 (不持有)
     QTcpServer m_server;                            // 监听服务 (服务端模式)
@@ -81,7 +87,11 @@ private:
     bool m_bClientMode = false;                     // 当前是否为客户端模式
     bool m_bClientRunning = false;                  // 客户端是否处于启动状态
     bool m_bClientMasterPoll = true;                // 客户端是否主动读写远端寄存器
-    bool m_bUpdatingFromRemote = false;             // 防止远端回写本机时再次触发外推
+    bool m_bUpdatingFromRemote = false;             // 防止远端回写本机时再次触发外推 (20261129 ZJH 只在本对象线程读写)
+    std::atomic<bool> m_bPushToRemote{ false };     // 20261129 ZJH 寄存器变化是否推送远端 (Lua 线程的 DirectConnection 也读)
+    QTimer* m_pGarbageLogTimer = nullptr;           // 20261129 ZJH 垃圾数据日志限频窗口
+    int m_nGarbagePendingBytes = 0;                 // 20261129 ZJH 限频窗口内被合并未记录的垃圾字节数
+    QByteArray m_baGarbagePendingPreview;           // 20261129 ZJH 被合并垃圾数据的开头 (日志预览)
     QString m_strClientHost;                        // 客户端目标 IP
     int m_nClientPort = 7110;                       // 客户端目标端口
     int m_nLastReadAddr = 100;                      // 最近一次主动读起始地址

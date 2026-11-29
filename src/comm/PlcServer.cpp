@@ -5,12 +5,24 @@
 
 #include <QHostAddress>
 #include <QTcpSocket>
+#include <QThread>
 #include <QTimer>
 #include <algorithm>
+#include <cstring>
 
 namespace {
 constexpr int s_nMaxBufferSize = 1024 * 1024;  // 单连接缓冲上限 1MB, 防止异常客户端撑爆内存
+constexpr int s_nMaxPushWords = 64;            // 20261129 ZJH 客户端推送每帧最多字数 (各协议单帧上限内), 超出分包
+constexpr int s_nGarbageLogIntervalMs = 1000;  // 20261129 ZJH 垃圾数据日志限频窗口
+constexpr int s_nGarbagePreviewBytes = 64;     // 20261129 ZJH 垃圾数据日志最多显示的字节数
+
+// 20261129 ZJH 基恩士上位链路一行的首个指令字是否为本机能应答的指令 (与 KeyenceLinkProtocol::handleFrame 一致, 大小写无关)
+bool isKeyenceRequestLine(const QByteArray& baLine)
+{
+    const QByteArray baCmd = baLine.trimmed().simplified().split(' ').value(0).toUpper();
+    return baCmd == "RD" || baCmd == "RDS" || baCmd == "WR" || baCmd == "WRS" || baCmd == "CR" || baCmd == "?K";
 }
+}  // namespace
 
 PlcServer::PlcServer(RegisterBank* pBank, QObject* pParent)
     : QObject(pParent)
@@ -27,12 +39,23 @@ PlcServer::PlcServer(RegisterBank* pBank, QObject* pParent)
     m_pPollTimer->setInterval(500);
     connect(m_pPollTimer, &QTimer::timeout, this, &PlcServer::onMasterPollTick);
 
+    m_pGarbageLogTimer = new QTimer(this);
+    m_pGarbageLogTimer->setSingleShot(true);
+    m_pGarbageLogTimer->setInterval(s_nGarbageLogIntervalMs);
+    connect(m_pGarbageLogTimer, &QTimer::timeout, this, &PlcServer::onGarbageLogTick);
+
     if (m_pBank) {
         // 20261026 ZJH 用 DirectConnection 在 writeWords 发生的同一时刻同步检查 m_bUpdatingFromRemote,
         // 防止网络回写触发 QueuedConnection 时 m_bUpdatingFromRemote 已复位导致死循环回写!
+        // 20261129 ZJH 本 lambda 在写寄存器的线程执行 (Lua 脚本在工作线程): 跨线程只读原子 m_bPushToRemote;
+        //   远端回写只发生在本对象线程, 因此「是否来自远端」= 本线程且 m_bUpdatingFromRemote, 其它线程的写一律是本机修改
+        //   (原先跨线程读普通 bool 是数据竞争, 且远端帧处理期间 Lua 线程的写会被误判为远端回写而漏推)
         connect(m_pBank, &RegisterBank::registersChanged, this, [this](int nAddr, int nCount) {
-            if (m_bUpdatingFromRemote || !m_bClientMode || !m_bClientRunning || !m_bClientMasterPoll) {
+            if (!m_bPushToRemote.load(std::memory_order_acquire)) {
                 return;
+            }
+            if (QThread::currentThread() == thread() && m_bUpdatingFromRemote) {
+                return;  // 远端写本机引起的变化, 不回推
             }
             QMetaObject::invokeMethod(this, [this, nAddr, nCount] {
                 onLocalRegistersChanged(nAddr, nCount);
@@ -50,6 +73,7 @@ bool PlcServer::start(ProtocolType eType, const QString& strIp, int nPort)
 {
     stop();  // 先停掉旧的监听或客户端连接
     m_bClientMode = false;
+    updatePushFlag();
     m_eType = eType;
     m_pProtocol = ProtocolFactory::create(eType);  // 创建协议实例
     // 20261024 ZJH IP 为空或 0.0.0.0 时监听所有网卡
@@ -79,6 +103,7 @@ bool PlcServer::startClient(ProtocolType eType, const QString& strIp, int nPort)
     }
     m_bClientMode = true;
     m_bClientRunning = true;
+    updatePushFlag();
     m_eType = eType;
     m_pProtocol = ProtocolFactory::create(eType);
     m_strClientHost = (strIp.isEmpty() || strIp == QStringLiteral("0.0.0.0"))
@@ -111,6 +136,7 @@ void PlcServer::stop()
     m_pPollTimer->stop();
     const bool bWasClient = m_bClientRunning;
     m_bClientRunning = false;
+    updatePushFlag();
 
     // 20261024 ZJH 先取出所有连接再断开, 避免遍历时 onDisconnected 修改哈希表
     const QList<QTcpSocket*> lstSockets = m_hashBuffers.keys();
@@ -141,7 +167,15 @@ void PlcServer::stop()
 void PlcServer::setClientMasterPoll(bool bEnabled)
 {
     m_bClientMasterPoll = bEnabled;
+    updatePushFlag();
     m_pPollTimer->stop();  // 20261026 ZJH 不做后台定时轮询心跳, 仅在本机寄存器被修改时按需单次发送
+    // 20261129 ZJH 待用户决定: 远端为被动服务端 (视觉也连它) 时, 本机读不到视觉写在远端的回复区 (D150~),
+    //   onMasterPollTick 的定时读回目前未启用; 远端为主站 (主动写本机) 时不需要
+}
+
+void PlcServer::updatePushFlag()
+{
+    m_bPushToRemote.store(m_bClientMode && m_bClientRunning && m_bClientMasterPoll, std::memory_order_release);
 }
 
 bool PlcServer::isClientConnected() const
@@ -199,7 +233,12 @@ void PlcServer::onLocalRegistersChanged(int nAddr, int nCount)
         return;
     }
     // 20261026 ZJH 本机寄存器修改时(如脚本写入 D100~D114 或手动改表), 客户端自动将变更推送写入远端服务端
-    clientSendWrite(nAddr, std::min(nCount, 64));
+    // 20261129 ZJH 超过单帧字数时分包发送 (原先截断成 64 字, 后面的修改丢失)
+    for (int nOffset = 0; nOffset < nCount; nOffset += s_nMaxPushWords) {
+        if (!clientSendWrite(nAddr + nOffset, std::min(s_nMaxPushWords, nCount - nOffset))) {
+            break;  // 断线或越界, 后续分包不再发
+        }
+    }
 }
 
 bool PlcServer::clientSendWrite(int nStartAddr, int nWordCount)
@@ -251,6 +290,9 @@ void PlcServer::onReadyRead()
         return;
     }
 
+    // 20261129 ZJH 本次收到的垃圾数据合并成一条日志 (Modbus/MC 逐字节重同步时原先每字节一条红字)
+    QByteArray baGarbagePreview;
+    int nGarbageBytes = 0;
     // 20261024 ZJH 循环切帧, 直到数据不足一帧
     while (!baBuffer.isEmpty()) {
         // 20261026 ZJH 若处于客户端模式, 先检查是否为远端服务端对主动读/写请求的【应答帧】
@@ -272,9 +314,18 @@ void PlcServer::onReadyRead()
         if (eStatus == IPlcProtocol::FrameStatus::Incomplete) {
             break;
         }
+        // 20261129 ZJH 帧间分隔符 (如基恩士 CRLF 结尾残留的 LF): 静默丢弃
+        if (eStatus == IPlcProtocol::FrameStatus::Skip) {
+            baBuffer.remove(0, std::max(1, nLen));
+            continue;
+        }
         // 20261024 ZJH 垃圾数据: 丢弃并记日志, 继续尝试同步
         if (eStatus == IPlcProtocol::FrameStatus::Garbage) {
-            emit logMessage(QStringLiteral("丢弃无法识别数据: %1").arg(frameToText(baBuffer.left(nLen))), true);
+            nLen = std::max(1, nLen);
+            if (baGarbagePreview.size() < s_nGarbagePreviewBytes) {
+                baGarbagePreview.append(baBuffer.left(std::min<int>(nLen, s_nGarbagePreviewBytes - baGarbagePreview.size())));
+            }
+            nGarbageBytes += nLen;
             baBuffer.remove(0, nLen);
             continue;
         }
@@ -296,6 +347,36 @@ void PlcServer::onReadyRead()
             }
         }
     }
+    if (nGarbageBytes > 0) {
+        noteGarbage(baGarbagePreview, nGarbageBytes);
+    }
+}
+
+void PlcServer::noteGarbage(const QByteArray& baPreview, int nBytes)
+{
+    // 20261129 ZJH 限频窗口外: 立即记一条并开窗; 窗口内: 只累计, 窗口结束时汇总一条
+    if (!m_pGarbageLogTimer->isActive()) {
+        emit logMessage(QStringLiteral("丢弃无法识别数据 %1 字节: %2%3").arg(nBytes).arg(frameToText(baPreview))
+                            .arg(nBytes > baPreview.size() ? QStringLiteral(" ...") : QString()), true);
+        m_pGarbageLogTimer->start();
+        return;
+    }
+    if (m_baGarbagePendingPreview.isEmpty()) {
+        m_baGarbagePendingPreview = baPreview;
+    }
+    m_nGarbagePendingBytes += nBytes;
+}
+
+void PlcServer::onGarbageLogTick()
+{
+    if (m_nGarbagePendingBytes <= 0) {
+        return;  // 窗口内没有新垃圾, 关窗
+    }
+    emit logMessage(QStringLiteral("近 %1 秒内另丢弃无法识别数据 %2 字节 (已合并), 开头: %3")
+                        .arg(s_nGarbageLogIntervalMs / 1000).arg(m_nGarbagePendingBytes).arg(frameToText(m_baGarbagePendingPreview)), true);
+    m_nGarbagePendingBytes = 0;
+    m_baGarbagePendingPreview.clear();
+    m_pGarbageLogTimer->start();  // 继续限频
 }
 
 void PlcServer::onDisconnected()
@@ -370,14 +451,35 @@ int PlcServer::tryConsumeClientResponse(const QByteArray& baBuffer)
         }
         return nTotal;
     }
-    // 3. Keyence 上位链路应答帧: 以 "OK\r\n"、"E0\r\n" 或 数字空格序列+"\r\n" 结尾 (且不以 RD/WR 命令开头)
-    if (m_eType == ProtocolType::KeyenceLink
-        && !baBuffer.startsWith("RD") && !baBuffer.startsWith("WR")) {
-        const int nLf = baBuffer.indexOf('\n');
-        if (nLf < 0) {
-            return -1;
+    // 3. Keyence 上位链路应答帧: "OK\r\n"、"E0\r\n" 或 数字空格序列+"\r\n"
+    // 20261129 ZJH 按 CR 或 LF 分行; 首个指令字 (大小写无关) 是本机能应答的指令 (RD/RDS/WR/WRS/CR/?K) 时交给被动协议处理.
+    //   原先只认大写 "RD"/"WR" 开头, 其余一律当应答等 LF, 远端发 "CR\r" "?K\r" "rd dm100\r" 时缓冲永久卡住
+    if (m_eType == ProtocolType::KeyenceLink) {
+        int nLead = 0;  // 行首残留的 CR/LF (上一条应答 CRLF 被拆包) 静默跳过
+        while (nLead < baBuffer.size() && (baBuffer[nLead] == '\r' || baBuffer[nLead] == '\n')) {
+            ++nLead;
         }
-        const QString strLine = QString::fromLatin1(baBuffer.left(nLf)).trimmed();
+        if (nLead > 0) {
+            return nLead;
+        }
+        int nEol = -1;  // 第一个 CR 或 LF
+        for (int i = 0; i < baBuffer.size(); ++i) {
+            if (baBuffer[i] == '\r' || baBuffer[i] == '\n') {
+                nEol = i;
+                break;
+            }
+        }
+        if (nEol < 0) {
+            return 0;  // 行未收完: 交给 extractFrame (等 CR, 行过长按垃圾丢弃), 不在这里无限等
+        }
+        if (isKeyenceRequestLine(baBuffer.left(nEol))) {
+            return 0;  // 远端发来的指令
+        }
+        int nLf = nEol;  // 应答行结束位置 (CRLF 一并消费)
+        if (baBuffer[nEol] == '\r' && nEol + 1 < baBuffer.size() && baBuffer[nEol + 1] == '\n') {
+            nLf = nEol + 1;
+        }
+        const QString strLine = QString::fromLatin1(baBuffer.left(nEol)).trimmed();
         if (!m_bLastReqWasWrite && strLine != QStringLiteral("OK") && !strLine.startsWith(QLatin1Char('E')) && m_pBank) {
             const QStringList lstTokens = strLine.split(QLatin1Char(' '), Qt::SkipEmptyParts);
             std::vector<uint16_t> vecWords;
