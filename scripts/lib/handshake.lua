@@ -6,6 +6,8 @@
 --        = moveCode (101)  : 视觉要求移动到目标位置 → PLC 移动, 回写位置, 回复 "移动完成" (指令码=moveCode) 并再次触发
 --        = cmd 本身        : 流程完成
 --        其他              : 异常, 结束
+--   目标不可达 (平台拒绝移动) 时回异常码 moveFailCode (默认 9999) 并保持触发, 见下方参数说明
+--   20261129 ZJH AlignSim 为客户端主站、远端为被动服务端时, 视觉的回复由 PlcServer 在置触发后按需读回 (D150~D159), 本库照常等 ansTrig
 --   标定 (FCLB) 时视觉逐点下发 9 点平移 + 若干旋转点; 对位 (FAAC/FAAL) 时下发补偿后的目标位置
 --
 -- 用法:
@@ -27,11 +29,17 @@
 --   name       记录文件名后缀
 --   regs       寄存器地址覆盖表, 见下方 DEFAULT_REGS
 --   onMoved    每次移动完成后的回调 function(nIndex)
---   moveFailCode  目标不可达 (UVW 正解失败, 平台拒绝移动) 时回给视觉的指令码 (默认 nil: 不回"移动完成", 直接结束让视觉超时);
---                 设置后写入指令码 + 参数1=0 并保持触发, 由视觉读到后自行处理 (码值按视觉软件约定填写)
+--   moveFailCode  目标不可达 (UVW 正解失败, 平台拒绝移动) 时回给视觉的异常码 (20261129 ZJH 默认 9999):
+--                   数字  : 写入指令码寄存器 + 参数1=0 并保持触发, 视觉读到后自行处理 (码值按视觉软件约定填写)
+--                   false : 旧行为, 不回码也不回"移动完成", 清触发后结束, 让视觉等待超时
+--                   不填  : 用模块默认值 M.MOVE_FAIL_CODE (9999); 脚本可先改 hs.MOVE_FAIL_CODE = 123 或 = false 统一改默认
+--                 注意 Lua 表里写 moveFailCode = nil 等于没写 (仍是默认 9999), 关闭必须写 false; 其它类型报错
 -- 返回: ok (是否正常完成), nMoves (移动次数), strMsg (结果说明)
 
 local M = {}
+
+-- 20261129 ZJH 目标不可达时默认回给视觉的异常码 (opt.moveFailCode 不填时使用); 设为 false = 默认不回码 (旧行为)
+M.MOVE_FAIL_CODE = 9999
 
 M.DEFAULT_REGS = {
     trig     = "D100",                     -- PLC → 视觉: 触发
@@ -100,6 +108,12 @@ function M.run(opt)
     local settleMs  = opt.settleMs or 100
     local pollMs    = opt.pollMs or 10
     local regs      = mergeRegs(opt.regs)
+    -- 20261129 ZJH 不可达异常码: nil → 模块默认; false → 不回码; 数字 → 回该码; 其它类型明确报错 (在置触发之前检查)
+    local moveFailCode = opt.moveFailCode
+    if moveFailCode == nil then moveFailCode = M.MOVE_FAIL_CODE end
+    if moveFailCode ~= false and (type(moveFailCode) ~= "number" or moveFailCode ~= math.floor(moveFailCode)) then
+        error(string.format("handshake: moveFailCode 须为整数或 false, 实际为 %s (%s)", tostring(moveFailCode), type(moveFailCode)), 2)
+    end
 
     SelectStage(opt.stage or "align")
     if opt.record then
@@ -161,9 +175,10 @@ function M.run(opt)
     if opt.record then
         CalibEnd()
     end
-    -- 20261129 ZJH 目标不可达且指定了异常码: 回异常码并保持触发, 让视觉读到; 否则清触发 (视觉等不到"移动完成"会超时)
-    if moveFailed and opt.moveFailCode then
-        SetInt32(regs.cmd, opt.moveFailCode)
+    -- 20261129 ZJH 目标不可达: 默认回异常码 (9999) 并保持触发, 让视觉读到; moveFailCode = false 时清触发 (视觉等不到"移动完成"会超时)
+    if moveFailed and moveFailCode ~= false then
+        SetInt32(regs.cmd, moveFailCode)
+        msg = msg .. string.format(", 已回异常码 %d", moveFailCode)
         SetInt32(regs.p1, 0)
         SetInt32(regs.trig, 1)
     else

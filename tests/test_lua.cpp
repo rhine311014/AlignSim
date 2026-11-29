@@ -261,7 +261,8 @@ private slots:
 
     void handshakeMoveFailed()
     {
-        // 20261129 ZJH 视觉下发不可达目标: 不回"移动完成", run 返回 false + 原因; 指定 moveFailCode 时回该码并保持触发
+        // 20261129 ZJH 视觉下发不可达目标: 不回"移动完成", run 返回 false + 原因;
+        //   默认回异常码 9999 (写指令码、参数1=0、保持触发); 脚本可改码; moveFailCode = false 恢复旧行为 (不回码, 清触发让视觉超时)
         Fixture fx;
         StageGeometry geo;
         geo.eType = StageType::UVW;
@@ -277,33 +278,62 @@ private slots:
             fx.bank.setInt32(152, 101);
             fx.bank.setInt32(150, 1);
         };
-        QString strErr;
-        QVERIFY(fx.engine.start(QStringLiteral("fail"),
-                                "local hs = require('handshake')\n"
-                                "local ok, n, msg = hs.run{ cmd = 10 }\n"
-                                "SetInt32('D400', ok and 1 or 0)\n"
-                                "assert(not ok and msg:find('移动失败'), msg)\n", strErr));
-        QVERIFY(waitFor([&] { return fx.bank.getInt32(100) == 1 && fx.bank.getInt32(102) == 10; }));
-        replyUnreachable();
-        QVERIFY(fx.engine.waitForDone(3000));
+        // 20261129 ZJH 跑一轮不可达握手, 返回后检查指令码/参数1/触发
+        auto runUnreachable = [&](const QString& strName, const QByteArray& baOpt, const QByteArray& baPre = QByteArray()) {
+            fx.bank.setInt32(150, 0);
+            fx.bank.setInt32(102, 0);
+            fx.bank.setInt32(104, 7);
+            QString strErr;
+            if (!fx.engine.start(strName,
+                                 "local hs = require('handshake')\n" + baPre +
+                                 "local ok, n, msg = hs.run{ cmd = 10" + baOpt + " }\n"
+                                 "SetInt32('D400', ok and 1 or 0)\n"
+                                 "assert(not ok and msg:find('移动失败'), msg)\n", strErr)) {
+                return false;
+            }
+            if (!waitFor([&] { return fx.bank.getInt32(100) == 1 && fx.bank.getInt32(102) == 10; })) {
+                return false;
+            }
+            replyUnreachable();
+            return fx.engine.waitForDone(3000);
+        };
+        // 20261129 ZJH 1. 默认: 回 9999, 参数1=0, 保持触发
+        QVERIFY(runUnreachable(QStringLiteral("default"), ""));
         QVERIFY2(bFinishedOk, qPrintable(strFinishErr));
         QCOMPARE(fx.bank.getInt32(400), 0);
-        QCOMPARE(fx.bank.getInt32(102), 10);  // 没有回"移动完成" (101)
-        QCOMPARE(fx.bank.getInt32(100), 0);
+        QCOMPARE(fx.bank.getInt32(102), 9999);
+        QCOMPARE(fx.bank.getInt32(104), 0);
+        QCOMPARE(fx.bank.getInt32(100), 1);
         QCOMPARE(fx.alignStage.axes().dA1, 0.0);
-        // 20261129 ZJH 指定异常码: 写入指令码并保持触发, 让视觉读到
-        fx.bank.setInt32(150, 0);
-        QVERIFY(fx.engine.start(QStringLiteral("failcode"),
-                                "local hs = require('handshake')\n"
-                                "local ok, n, msg = hs.run{ cmd = 10, moveFailCode = 199 }\n"
-                                "assert(not ok and msg:find('移动失败'), msg)\n", strErr));
-        QVERIFY(waitFor([&] { return fx.bank.getInt32(100) == 1 && fx.bank.getInt32(102) == 10; }));
-        replyUnreachable();
-        QVERIFY(fx.engine.waitForDone(3000));
+        // 20261129 ZJH 2. 脚本指定异常码
+        QVERIFY(runUnreachable(QStringLiteral("code"), ", moveFailCode = 199"));
         QVERIFY2(bFinishedOk, qPrintable(strFinishErr));
         QCOMPARE(fx.bank.getInt32(102), 199);
+        QCOMPARE(fx.bank.getInt32(104), 0);
         QCOMPARE(fx.bank.getInt32(100), 1);
+        // 20261129 ZJH 3. moveFailCode = false: 旧行为, 不回码 (指令码仍为 10, 没有回"移动完成" 101), 清触发
+        QVERIFY(runUnreachable(QStringLiteral("off"), ", moveFailCode = false"));
+        QVERIFY2(bFinishedOk, qPrintable(strFinishErr));
+        QCOMPARE(fx.bank.getInt32(102), 10);
+        QCOMPARE(fx.bank.getInt32(100), 0);
+        // 20261129 ZJH 4. 改模块默认值 hs.MOVE_FAIL_CODE = false: 本脚本内所有 run 都不回码
+        QVERIFY(runUnreachable(QStringLiteral("moduleoff"), "", "assert(hs.MOVE_FAIL_CODE == 9999)\nhs.MOVE_FAIL_CODE = false\n"));
+        QVERIFY2(bFinishedOk, qPrintable(strFinishErr));
+        QCOMPARE(fx.bank.getInt32(102), 10);
+        QCOMPARE(fx.bank.getInt32(100), 0);
         QObject::disconnect(conn);
+    }
+
+    void handshakeMoveFailCodeInvalid()
+    {
+        // 20261129 ZJH moveFailCode 不是数字也不是 false: 明确报错 (不认识的输入不能悄悄按默认处理)
+        Fixture fx;
+        QString strErr;
+        QVERIFY(!runSync(fx, "local hs = require('handshake')\nhs.run{ cmd = 10, moveFailCode = 'x', timeoutMs = 10 }\n", strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("moveFailCode")), qPrintable(strErr));
+        QVERIFY(!runSync(fx, "local hs = require('handshake')\nhs.run{ cmd = 10, moveFailCode = true, timeoutMs = 10 }\n", strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("moveFailCode")), qPrintable(strErr));
+        QCOMPARE(fx.bank.getInt32(100), 0);  // 参数错误时不置触发
     }
 
     void verifyIdealNoError()
