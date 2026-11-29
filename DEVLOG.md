@@ -1,5 +1,38 @@
 # 开发记录
 
+## [2026-11-29]
+
+### 03:50 - 代码审查修复 (分支 fix/review-20261129)
+- **修改文件**: `src/sim/PickScene.cpp`, `tests/test_scenes.cpp`
+- **修改类型**: 修改
+- **修改内容**: `stepConveyor` 删除越界空闲产品后按旧→新下标映射重算 `m_arrHeldIndex` (原先被吸产品不跟随、place 失败或指向新补产品); 新增 `pick_conveyorKeepsHeldIndex`
+- **关联功能**: 大视野拾取皮带步进
+
+- **修改文件**: `src/sim/CalibBoard.h/.cpp`, `src/gui/CalibBoardPage.cpp`, `tests/test_board.cpp`
+- **修改类型**: 修改
+- **修改内容**: 3D 姿态透视由 `QTransform::rotate` (投影距离固定 1024) 改为 `CalibBoard::poseTransform` (距离 = 2×max(板宽,板高), 显式单应), 任意角度 w ≥ 0.65 不翻折, 透视强度与板像素尺寸无关; 导出画布按透视后四角包围盒 (至少 1.24 倍, 留白 8px), 板中心仍在画布中心; 新增 `poseTransformInCanvas` / `renderWithPoseNotCropped`。小板 (≤ 512px) 透视比原来略弱 (距离 960~1024 → 2×板尺寸), 大板明显减弱
+- **关联功能**: 内参标定板合成姿态导出
+
+- **修改文件**: `src/gui/AlignView.h/.cpp`, `src/gui/PickView.cpp`, `src/gui/AlignPage.cpp`, `src/gui/PickPage.cpp`, `src/sim/AlignScene.h`, `src/sim/PickScene.h`, `src/motion/StageKinematics.h`, `CMakeLists.txt`, `tests/test_views.cpp` (新增), `联调说明.md`
+- **修改类型**: 修改
+- **修改内容**: 固定比例 px/mm 定义为物理屏幕像素, `WorldViewMapper::setupFixed` 加 DPR 参数, 视图按 px/mm ÷ DPR 绘制 (截图 QImage 仍按 1); 标定真值、CSV 屏幕px、视野像素本就按物理像素, 现与屏上一致。**注意: 在 Windows 缩放 ≠ 100% 的屏上已标定过的现场, 屏上比例会变 (旧版实际是 px/mm × DPR 物理像素), 需按 旧值 × DPR 重设 px/mm 或重新标定**; 新增 test_views (QT_SCALE_FACTOR=2)
+- **关联功能**: 相机拍屏标定
+
+- **修改文件**: `src/sim/CalibBoard.h/.cpp`, `src/gui/CalibBoardPage.h/.cpp`, `src/core/AppConfig.h/.cpp`, `src/gui/MainWindow.cpp`, `tests/test_board.cpp`, `联调说明.md`
+- **修改类型**: 修改
+- **修改内容**: 新增「全屏自动铺满」勾选 (默认开, 配置 `calibBoard.fullScreenAutoFit`); 「换算像素格距」后自动取消, 全屏时保留用户格距, 只有放不下才缩小并弹框/信息栏说明; 决策函数 `CalibBoard::fitForFullScreen`
+- **关联功能**: 内参标定板全屏 1:1
+
+- **修改文件**: `src/comm/IPlcProtocol.h`, `src/comm/KeyenceLinkProtocol.cpp`, `src/comm/PlcServer.h/.cpp`, `CMakeLists.txt`, `tests/test_protocols.cpp`, `tests/test_plcserver.cpp` (新增)
+- **修改类型**: 修改
+- **修改内容**: 客户端改值推送超 64 字分包; 基恩士客户端模式按 CR/LF 分行、大小写无关识别 RD/RDS/WR/WRS/CR/?K (原先远端发 CR/?K/小写指令缓冲永久卡住); registersChanged 回调只读原子推送开关, 「来自远端」按线程判断; 新增 `FrameStatus::Skip`, 帧间 CR/LF 静默跳过 (单独 CR 不再回 E1); 垃圾数据每次接收合并为一条并 1 秒限频。主站定时读回远端回复区仍未启用 (待用户决定)
+- **关联功能**: PLC 通信 (客户端模式 / 基恩士上位链路)
+
+- **修改文件**: `src/motion/Stage.h/.cpp`, `src/script/LuaEngine.cpp`, `scripts/lib/handshake.lua`, `scripts/lib/verify.lua`, `tests/test_stage.cpp`, `tests/test_lua.cpp`, `联调说明.md`
+- **修改类型**: 修改
+- **修改内容**: 正解失败拒绝移动并整体回滚 (轴值/间隙/随机序列/位姿); Lua 移动函数返回 true/false; handshake 目标不可达不回「移动完成」, 可选 `moveFailCode`; test_lua `runSync` 每次断开结果连接 (原先 ASan 报 stack-use-after-return)
+- **关联功能**: UVW 平台 / 视觉握手
+
 ## [2026-11-09]
 
 ### 08:15 - 拍屏标定失败防呆
