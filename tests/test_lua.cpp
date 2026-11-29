@@ -51,12 +51,15 @@ private:
     {
         bool bOk = false;
         QString strFinishErr;
-        QObject::connect(&fx.engine, &LuaEngine::scriptFinished, &fx.engine,
+        // 20261129 ZJH 连接只在本次调用内有效: 同一 Fixture 多次 runSync 时, 旧连接的 lambda 会写已返回的栈变量 (ASan 报 stack-use-after-return)
+        const QMetaObject::Connection conn = QObject::connect(&fx.engine, &LuaEngine::scriptFinished, &fx.engine,
                          [&](const QString&, bool b, const QString& e) { bOk = b; strFinishErr = e; }, Qt::DirectConnection);
         if (!fx.engine.start(QStringLiteral("t"), strCode, strErr)) {
+            QObject::disconnect(conn);
             return false;
         }
         fx.engine.waitForDone(nTimeoutMs);
+        QObject::disconnect(conn);
         strErr = strFinishErr;
         return bOk;
     }
