@@ -44,6 +44,7 @@ struct AppSettings {
     CalibBoardSpec calibBoard;          // 20261103 ZJH 内参标定板参数
     double dBoardPixelPitchMm = 0.0;    // 标定板显示器像素点距 (0 = 使用系统读数)
     double dBoardPrintPitchMm = 10.0;   // 标定板 PDF 打印格距 (mm)
+    bool bBoardFullScreenAutoFit = true; // 20261129 ZJH 标定板全屏前自动铺满 (按目标 mm 换算格距后自动关闭)
 
     bool bViewYDown = false;     // 视图 Y 轴朝下 (默认数学坐标 Y 朝上)
     int nRegisterViewStart = 0;  // 寄存器表起始地址

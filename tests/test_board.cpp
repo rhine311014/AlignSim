@@ -262,6 +262,31 @@ private slots:
         QVERIFY(CalibBoard::describe(spec, 2.0).contains(QStringLiteral("警告")));
     }
 
+    void fitForFullScreen()
+    {
+        // 20261129 ZJH 按目标 mm 设好的格距 (10×7, 50px → 600×450) 在 1920×1080 上放得下: 不铺满时原样保留
+        CalibBoardSpec spec;
+        spec.nPitchPx = 50;
+        CalibBoardSpec out = CalibBoard::fitForFullScreen(spec, QSize(1920, 1080), false, true);
+        QCOMPARE(out.nPitchPx, 50);
+        QCOMPARE(out.nCols, 10);
+        QCOMPARE(out.nRows, 7);
+        // 20261129 ZJH 铺满开启时行为同 fitToScreen
+        out = CalibBoard::fitForFullScreen(spec, QSize(1920, 1080), true, true);
+        QCOMPARE(out.nPitchPx, 120);
+        QCOMPARE(out.nCols, 14);
+        // 20261129 ZJH 不铺满但放不下 (200px → 2400×1800): 只缩格距到放得下, 行列不变
+        spec.nPitchPx = 200;
+        out = CalibBoard::fitForFullScreen(spec, QSize(1920, 1080), false, true);
+        QCOMPARE(out.nPitchPx, 120);
+        QCOMPARE(out.nCols, 10);
+        QCOMPARE(out.nRows, 7);
+        const QSize sizeBoard = CalibBoard::boardSizePx(out);
+        QVERIFY(sizeBoard.width() <= 1920 && sizeBoard.height() <= 1080);
+        // 20261129 ZJH 读不到屏幕尺寸时原样
+        QCOMPARE(CalibBoard::fitForFullScreen(spec, QSize(), false, true).nPitchPx, 200);
+    }
+
     void poseTransformInCanvas()
     {
         // 20261129 ZJH 透视距离按板尺寸取: 小/中/大板在 ±60° 内任意组合, w > 0 且四角落在画布内

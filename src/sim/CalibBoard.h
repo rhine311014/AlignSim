@@ -62,6 +62,9 @@ QSize boardSizePx(const CalibBoardSpec& spec);
 // 20261109 ZJH 按屏幕物理像素铺满: 取能放下整板的最大整数格距; bGrowGrid 时再把列/行加到放得下的最大值;
 //   DM 码棋盘格再按 dmCodeSpacingFor 调码间距 (保证码数够). sizeScreenPx 为空时原样返回
 CalibBoardSpec fitToScreen(const CalibBoardSpec& spec, const QSize& sizeScreenPx, bool bGrowGrid);
+// 20261129 ZJH 全屏显示前的格距决策: bAutoFill 时同 fitToScreen (铺满); 否则保持用户格距/行列,
+//   只有整板放不下目标屏时才缩小格距 (不补行列, 结果格距 < 原格距, 调用方据此提示)
+CalibBoardSpec fitForFullScreen(const CalibBoardSpec& spec, const QSize& sizeScreenPx, bool bAutoFill, bool bGrowGrid);
 
 // 20261103 ZJH 特征点理论位置 (以格距为单位, 整板坐标含边距):
 //   棋盘格 = 内角点 (行优先); 圆点 = 圆心 (行优先)

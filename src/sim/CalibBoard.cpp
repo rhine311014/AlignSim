@@ -251,6 +251,20 @@ QImage render(const CalibBoardSpec& specIn, double dPixelPitchMm)
     return image;  // 返回精确像素图
 }
 
+CalibBoardSpec fitForFullScreen(const CalibBoardSpec& specIn, const QSize& sizeScreenPx, bool bAutoFill, bool bGrowGrid)
+{
+    const CalibBoardSpec spec = normalized(specIn);
+    if (bAutoFill) {
+        return fitToScreen(spec, sizeScreenPx, bGrowGrid);  // 铺满 (可能放大或缩小格距)
+    }
+    // 20261129 ZJH 不铺满: 放得下就原样 (保留按目标 mm 设好的格距), 放不下才缩小格距
+    const QSize sizeBoard = boardSizePx(spec);
+    if (sizeScreenPx.isEmpty() || (sizeBoard.width() <= sizeScreenPx.width() && sizeBoard.height() <= sizeScreenPx.height())) {
+        return spec;  // 原样返回
+    }
+    return fitToScreen(spec, sizeScreenPx, false);  // 只缩格距, 行列不变
+}
+
 QTransform poseTransform(const QSizeF& sizeBoard, const QPointF& ptCenter, double dPitchDeg, double dYawDeg, double dRollDeg)
 {
     // 20261129 ZJH 旧实现用 QTransform::rotate(角, X/YAxis), 投影距离固定 1024 (逻辑像素): 大板透视过强, 四角飞出、w<0 翻折.

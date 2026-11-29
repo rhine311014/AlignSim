@@ -335,6 +335,7 @@ void MainWindow::collectSettingsFromCore()
     m_settings.calibBoard = m_pBoardPage->spec();  // 20261103 ZJH 标定板参数
     m_settings.dBoardPixelPitchMm = m_pBoardPage->pixelPitchSetting();
     m_settings.dBoardPrintPitchMm = m_pBoardPage->printPitchMm();
+    m_settings.bBoardFullScreenAutoFit = m_pBoardPage->fullScreenAutoFit();  // 20261129 ZJH
     // 20261108 ZJH 小窗: 常用脚本 / 置顶 / 热键; 位置只在小窗显示过后更新
     m_settings.lstMiniFavorites = m_pMini->favorites();
     m_settings.bMiniStayOnTop = m_pMini->stayOnTop();
@@ -448,7 +449,8 @@ void MainWindow::buildUi()
     pTabs->addTab(pStageScroll, QStringLiteral("运动平台配置"));
     // 20261103 ZJH 相机内参标定板
     m_pBoardPage = new CalibBoardPage(pTabs);
-    m_pBoardPage->setSettings(m_settings.calibBoard, m_settings.dBoardPixelPitchMm, m_settings.dBoardPrintPitchMm);
+    m_pBoardPage->setSettings(m_settings.calibBoard, m_settings.dBoardPixelPitchMm, m_settings.dBoardPrintPitchMm,
+                              m_settings.bBoardFullScreenAutoFit);
     pTabs->addTab(m_pBoardPage, QStringLiteral("内参标定板"));
 
     auto* pLogHost = new QFrame(pSplitter);

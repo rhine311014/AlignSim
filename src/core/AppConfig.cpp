@@ -248,6 +248,7 @@ bool load(const QString& strPath, AppSettings& s, QString& strErr)
     s.calibBoard = CalibBoard::normalized(s.calibBoard);
     s.dBoardPixelPitchMm = std::max(0.0, board.value("pixelPitchMm").toDouble(s.dBoardPixelPitchMm));
     s.dBoardPrintPitchMm = board.value("printPitchMm").toDouble(s.dBoardPrintPitchMm);
+    s.bBoardFullScreenAutoFit = board.value("fullScreenAutoFit").toBool(s.bBoardFullScreenAutoFit);  // 20261129 ZJH 缺省 = 旧行为 (铺满)
 
     s.bViewYDown = ui.value("viewYDown").toBool(s.bViewYDown);
     s.nRegisterViewStart = ui.value("registerStart").toInt(s.nRegisterViewStart);
@@ -310,7 +311,8 @@ bool save(const QString& strPath, const AppSettings& s, QString& strErr)
         { "pitchPx", s.calibBoard.nPitchPx }, { "circleRatio", s.calibBoard.dCircleRatio },
         { "codeSpacing", s.calibBoard.nCodeSpacing },
         { "margin", s.calibBoard.nMarginPitch }, { "invert", s.calibBoard.bInvert },
-        { "pixelPitchMm", s.dBoardPixelPitchMm }, { "printPitchMm", s.dBoardPrintPitchMm } };
+        { "pixelPitchMm", s.dBoardPixelPitchMm }, { "printPitchMm", s.dBoardPrintPitchMm },
+        { "fullScreenAutoFit", s.bBoardFullScreenAutoFit } };
     root["ui"] = QJsonObject{ { "viewYDown", s.bViewYDown }, { "registerStart", s.nRegisterViewStart } };
     root["mini"] = QJsonObject{ { "favorites", QJsonArray::fromStringList(s.lstMiniFavorites) },
                                 { "stayOnTop", s.bMiniStayOnTop }, { "hotkeys", s.bGlobalHotkeys },
