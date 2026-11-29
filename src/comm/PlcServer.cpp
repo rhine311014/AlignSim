@@ -181,23 +181,64 @@ void PlcServer::setClientMasterPoll(bool bEnabled)
     }
 }
 
-bool PlcServer::setClientReadBack(const ClientReadBackConfig& cfg)
+bool PlcServer::validateReadBack(const ClientReadBackConfig& cfg, QString* pErr)
 {
     // 20261129 ZJH 地址/字数/时间非法直接拒绝; 回复触发 (Int32) 必须整个落在回复区内, 否则读回永远判断不到应答
-    const bool bValid = RegisterBank::isRangeValid(cfg.nTrigAddr, 2) && RegisterBank::isRangeValid(cfg.nReplyAddr, cfg.nReplyCount)
-                        && cfg.nReplyCount >= 2 && cfg.nReplyCount <= s_nMaxPushWords
-                        && cfg.nAnsTrigAddr >= cfg.nReplyAddr && cfg.nAnsTrigAddr + 2 <= cfg.nReplyAddr + cfg.nReplyCount
-                        && cfg.nIntervalMs >= 1 && cfg.nTimeoutMs >= 1 && cfg.nRequestTimeoutMs >= 1;
-    if (!bValid) {
-        emit logMessage(QStringLiteral("[客户端主站] 读回参数无效 (触发 D%1, 回复区 D%2×%3, 回复触发 D%4, 周期 %5 ms, 超时 %6 ms), 保持原参数")
-                            .arg(cfg.nTrigAddr).arg(cfg.nReplyAddr).arg(cfg.nReplyCount).arg(cfg.nAnsTrigAddr)
-                            .arg(cfg.nIntervalMs).arg(cfg.nTimeoutMs), true);
+    QString strWhy;
+    if (!RegisterBank::isRangeValid(cfg.nTrigAddr, 2)) {
+        strWhy = QStringLiteral("触发地址 D%1 越界").arg(cfg.nTrigAddr);
+    } else if (cfg.nReplyCount < 2 || cfg.nReplyCount > s_nMaxPushWords || !RegisterBank::isRangeValid(cfg.nReplyAddr, cfg.nReplyCount)) {
+        strWhy = QStringLiteral("回复区 D%1×%2 无效 (须 2~%3 字且不越界)").arg(cfg.nReplyAddr).arg(cfg.nReplyCount).arg(s_nMaxPushWords);
+    } else if (cfg.nAnsTrigAddr < cfg.nReplyAddr || cfg.nAnsTrigAddr + 2 > cfg.nReplyAddr + cfg.nReplyCount) {
+        strWhy = QStringLiteral("回复触发 D%1 不在回复区 D%2×%3 内").arg(cfg.nAnsTrigAddr).arg(cfg.nReplyAddr).arg(cfg.nReplyCount);
+    } else if (cfg.nIntervalMs < 1 || cfg.nTimeoutMs < 1 || cfg.nRequestTimeoutMs < 1) {
+        strWhy = QStringLiteral("周期 %1 ms / 超时 %2 ms / 单次超时 %3 ms 须为正").arg(cfg.nIntervalMs).arg(cfg.nTimeoutMs).arg(cfg.nRequestTimeoutMs);
+    }
+    if (pErr) {
+        *pErr = strWhy;
+    }
+    return strWhy.isEmpty();
+}
+
+bool PlcServer::setClientReadBack(const ClientReadBackConfig& cfg)
+{
+    QString strWhy;
+    if (!validateReadBack(cfg, &strWhy)) {
+        emit logMessage(QStringLiteral("[客户端主站] 读回参数无效: %1, 保持原参数").arg(strWhy), true);
         return false;
+    }
+    m_cfgReadBackBase = cfg;
+    applyReadBack(cfg);
+    return true;
+}
+
+void PlcServer::requestReadBackOverride(const ClientReadBackConfig& cfg)
+{
+    // 20261129 ZJH 可能在 Lua 线程调用: 只排队, 不碰成员. 与 registersChanged 触发的推送排在同一队列,
+    //   脚本先设参数再写触发时, 主线程一定先换参数再处理触发
+    QMetaObject::invokeMethod(this, [this, cfg] {
+        ClientReadBackConfig cfgUse = cfg;
+        cfgUse.nRequestTimeoutMs = m_cfgReadBackBase.nRequestTimeoutMs;
+        if (!validateReadBack(cfgUse, nullptr)) {
+            return;  // 调用方已校验, 这里只防御
+        }
+        applyReadBack(cfgUse);
+    }, Qt::QueuedConnection);
+}
+
+void PlcServer::requestReadBackReset()
+{
+    QMetaObject::invokeMethod(this, [this] { applyReadBack(m_cfgReadBackBase); }, Qt::QueuedConnection);
+}
+
+void PlcServer::applyReadBack(const ClientReadBackConfig& cfg)
+{
+    if (cfg.sameAs(m_cfgReadBack)) {
+        return;  // 参数没变: 进行中的读回不打断 (handshake 每次 run 都会设一次)
     }
     stopReadBack(QString(), false);
     m_cfgReadBack = cfg;
     m_pReadBackTimer->setInterval(cfg.nIntervalMs);
-    return true;
 }
 
 void PlcServer::checkReadBackTrigger(int nAddr, int nCount)
@@ -225,6 +266,7 @@ void PlcServer::startReadBack()
                             .arg(m_cfgReadBack.nIntervalMs).arg(m_cfgReadBack.nTimeoutMs), false);
     }
     m_bReadBackActive = true;
+    m_vecReadBackCandidate.clear();
     m_nReadBackStartMs = m_tmMono.elapsed();  // 每次置触发重新计时 (握手每一步都重新等视觉)
     if (!m_pReadBackTimer->isActive()) {
         m_pReadBackTimer->start();
@@ -235,6 +277,7 @@ void PlcServer::startReadBack()
 void PlcServer::stopReadBack(const QString& strReason, bool bError)
 {
     m_pReadBackTimer->stop();
+    m_vecReadBackCandidate.clear();
     if (!m_bReadBackActive) {
         return;
     }
@@ -295,13 +338,19 @@ void PlcServer::onClientReadData(const std::vector<uint16_t>& vecWords)
     std::vector<uint16_t> vecData(vecWords.begin(), vecWords.begin() + std::min<size_t>(vecWords.size(), static_cast<size_t>(req.nCount)));
     if (req.bReadBack) {
         // 20261129 ZJH 读回: 远端回复触发仍为 0 (视觉还没回) 时不写本机, 免得冲掉远端主站直接写给本机的值;
-        //   读到非 0 时整块写入 (回复码/目标与触发同一帧, 一致), 然后停止读回
+        //   触发非 0 且与上一次读到的回复区完全相同 (连续两次一致) 才整块写入并停止读回;
+        //   第一次读到非 0 只记下, 再读一次比对 —— 视觉先写触发、后写回复码时不会把旧码交给握手
         const int nOff = m_cfgReadBack.nAnsTrigAddr - req.nAddr;
-        if (!m_bReadBackActive || nOff < 0 || nOff + 1 >= static_cast<int>(vecData.size())) {
-            return;
+        if (!m_bReadBackActive || req.nAddr != m_cfgReadBack.nReplyAddr || nOff < 0 || nOff + 1 >= static_cast<int>(vecData.size())) {
+            return;  // 已停止, 或参数切换前发出的旧区域读请求: 丢弃
         }
         const uint32_t uAnsTrig = static_cast<uint32_t>(vecData[nOff]) | (static_cast<uint32_t>(vecData[nOff + 1]) << 16);
         if (uAnsTrig == 0) {
+            m_vecReadBackCandidate.clear();
+            return;
+        }
+        if (m_vecReadBackCandidate != vecData) {
+            m_vecReadBackCandidate = vecData;  // 第一次 (或内容又变了): 等下一次读确认
             return;
         }
     }

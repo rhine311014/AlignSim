@@ -2,6 +2,13 @@
 
 ## [2026-11-29]
 
+### 06:20 - 读回参数跟随脚本、两次一致确认 (分支 fix/review-20261129)
+- **修改文件**: `src/comm/PlcServer.h/.cpp`, `src/script/LuaEngine.h/.cpp`, `src/gui/MainWindow.cpp`, `scripts/lib/handshake.lua`, `tests/test_plcserver.cpp`, `tests/test_lua.cpp`, `联调说明.md`
+- **修改类型**: 修改
+- **修改内容**: 新增 Lua `SetPlcReadBack(触发, 回复触发, {回复区寄存器}, 周期, 超时)`, `hs.run` 开始时按实际 regs / pollMs / timeoutMs 设置读回参数; Lua 线程只调 `PlcServer::requestReadBackOverride` (排队到主线程, 与寄存器推送同一队列, 先换参数后处理触发), 脚本结束 (含出错/停止) 时 `requestReadBackReset` 恢复配置 comm.readBack; 参数非法在 Lua 里报错 (`PlcServer::validateReadBack`)。读回确认改为「回复触发非 0 且连续两次回复区完全相同」才写入本机并停止, 第一次非 0 只记下。test_plcserver +2 (先置触发后写码拿到新码、改地址后按新地址读回并恢复), test_lua +1 (SetPlcReadBack 参数); TSan 无告警
+- **说明**: 配置文件损坏时按新配置处理 (用默认值, 写 px/mm 物理像素标记, 不弹缩放迁移提示), 用户确认保持现状; 不可达异常码 9999 用户确认不变
+- **关联功能**: PLC 通信 (客户端模式)
+
 ### 05:30 - 用户决定落实: 客户端按需读回、不可达默认 9999、DPR 迁移提示 (分支 fix/review-20261129)
 - **修改文件**: `src/comm/PlcServer.h/.cpp`, `src/core/AppConfig.h/.cpp`, `src/gui/MainWindow.cpp`, `CMakeLists.txt`, `tests/test_plcserver.cpp`
 - **修改类型**: 修改

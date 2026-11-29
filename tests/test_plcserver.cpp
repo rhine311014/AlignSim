@@ -12,6 +12,7 @@
 
 #include <QTemporaryDir>
 #include <atomic>
+#include <functional>
 
 #include <QTcpServer>
 #include <QTcpSocket>
@@ -61,6 +62,8 @@ public:
     QTcpSocket* pPeer = nullptr;
     QByteArray baRx;
     int nReads = 0;                                 // 收到的读请求数
+    std::vector<int> vecReadAddrs;                  // 20261129 ZJH 每次读请求的起始地址
+    std::function<void(int)> fnBeforeRead;          // 20261129 ZJH 第 n 次 (从 1 起) 读请求应答前回调: 模拟视觉在两次读之间写值
     std::vector<std::pair<int, int>> vecWrites;     // 收到的写请求 (起始地址, 个数)
     std::vector<std::vector<uint16_t>> vecWriteData;  // 对应写入值
 
@@ -104,6 +107,10 @@ private:
             QByteArray baAns = baRx.left(8);  // 事务号/协议/长度/单元/功能码 原样带回, 长度后面改
             if (uFc == 0x03) {
                 ++nReads;
+                vecReadAddrs.push_back(nAddr);
+                if (fnBeforeRead) {
+                    fnBeforeRead(nReads);
+                }
                 std::vector<uint16_t> vecWords;
                 bank.readWords(nAddr, nCount, vecWords);
                 baAns.append(static_cast<char>(nCount * 2));
@@ -374,9 +381,9 @@ private slots:
         AlignScene alignScene{ &alignStage };
         PickScene pickScene{ &pickStage };
         QTemporaryDir logDir;
+        PlcServer server(&bank);  // 20261129 ZJH 先于 engine 声明 (engine 先析构)
         LuaEngine engine{ LuaContext{ &bank, &alignStage, &pickStage, &alignScene, &pickScene,
-                                      QString::fromUtf8(ALIGNSIM_SCRIPTS_DIR), logDir.path() } };
-        PlcServer server(&bank);
+                                      QString::fromUtf8(ALIGNSIM_SCRIPTS_DIR), logDir.path(), &server } };
         QVERIFY(remote.listen());
         server.setClientMasterPoll(true);
         QVERIFY(server.startClient(ProtocolType::ModbusTcp, QStringLiteral("127.0.0.1"), remote.port()));
@@ -413,6 +420,101 @@ private slots:
         QVERIFY2(bOk, qPrintable(strFinishErr));
         QCOMPARE(alignStage.axes().dA1, 1.0);
         QVERIFY(QTest::qWaitFor([&] { return !server.isReadBackActive(); }, 1000));
+        engine.waitForDone(1000);
+    }
+
+    void clientReadBackConfirmsTwice()
+    {
+        // 20261129 ZJH 视觉先置回复触发、后写回复码: 第一次读到触发非 0 不写本机, 再读一次比对,
+        //   两次内容相同才写入 —— 本机只会拿到新回复码, 从不出现旧码
+        FakePassiveServer remote;
+        RegisterBank bank;
+        PlcServer server(&bank);
+        QVERIFY(remote.listen());
+        server.setClientMasterPoll(true);
+        QVERIFY(server.startClient(ProtocolType::ModbusTcp, QStringLiteral("127.0.0.1"), remote.port()));
+        QVERIFY(remote.accept());
+        QVERIFY(QTest::qWaitFor([&] { return server.isClientConnected(); }, 3000));
+        bool bSawOldCode = false;
+        connect(&bank, &RegisterBank::registersChanged, &bank, [&](int, int) {
+            if (bank.getInt32(152) == 55) {
+                bSawOldCode = true;
+            }
+        }, Qt::DirectConnection);
+        remote.bank.setInt32(152, 55);  // 上一轮残留的旧回复码
+        int nArmRead = 0;
+        remote.fnBeforeRead = [&](int nRead) {
+            if (nArmRead == 0) {
+                nArmRead = nRead;
+                remote.bank.setInt32(150, 1);   // 视觉先置触发 (这次读看到 触发=1 + 旧码 55)
+            } else if (nRead == nArmRead + 1) {
+                remote.bank.setInt32(152, 10);  // 下一次读之前才写回复码
+            }
+        };
+        bank.setInt32(100, 1);
+        QVERIFY(QTest::qWaitFor([&] { return bank.getInt32(150) == 1; }, 3000));
+        QCOMPARE(bank.getInt32(152), 10);
+        QVERIFY(!bSawOldCode);
+        QVERIFY(remote.nReads >= nArmRead + 2);  // 触发=1 至少读了 3 次: 旧码 / 新码 / 新码 (确认)
+        QVERIFY(QTest::qWaitFor([&] { return !server.isReadBackActive(); }, 1000));
+        remote.fnBeforeRead = nullptr;
+    }
+
+    void handshakeCustomRegsReadBack()
+    {
+        // 20261129 ZJH 脚本改了握手地址 (触发 D200、回复区 D250~D259): hs.run 开始时读回参数跟随 regs,
+        //   读回按新地址进行; 脚本结束后恢复配置参数 (comm.readBack)
+        FakePassiveServer remote;
+        RegisterBank bank;
+        Stage alignStage{ QStringLiteral("align") };
+        Stage pickStage{ QStringLiteral("pick") };
+        AlignScene alignScene{ &alignStage };
+        PickScene pickScene{ &pickStage };
+        QTemporaryDir logDir;
+        PlcServer server(&bank);
+        LuaEngine engine{ LuaContext{ &bank, &alignStage, &pickStage, &alignScene, &pickScene,
+                                      QString::fromUtf8(ALIGNSIM_SCRIPTS_DIR), logDir.path(), &server } };
+        QVERIFY(remote.listen());
+        server.setClientMasterPoll(true);
+        QVERIFY(server.startClient(ProtocolType::ModbusTcp, QStringLiteral("127.0.0.1"), remote.port()));
+        QVERIFY(remote.accept());
+        QVERIFY(QTest::qWaitFor([&] { return server.isClientConnected(); }, 3000));
+        QCOMPARE(server.clientReadBack().nTrigAddr, 100);
+
+        std::atomic<bool> bFinished{ false };
+        std::atomic<bool> bOk{ false };
+        QString strFinishErr;
+        connect(&engine, &LuaEngine::scriptFinished, &engine, [&](const QString&, bool b, const QString& e) {
+            strFinishErr = e;
+            bOk = b;
+            bFinished = true;
+        }, Qt::DirectConnection);
+        QString strErr;
+        QVERIFY2(engine.start(QStringLiteral("hs2"),
+                              "local hs = require('handshake')\n"
+                              "local ok, n, msg = hs.run{ cmd = 33, timeoutMs = 4000, pollMs = 20, regs = {\n"
+                              "  trig = 'D200', cmd = 'D202', p1 = 'D204', p2 = 'D206', pos = { 'D208', 'D210', 'D212' },\n"
+                              "  ansTrig = 'D250', ansCode = 'D252', target = { 'D254', 'D256', 'D258' } } }\n"
+                              "assert(ok and n == 0, msg)\n", strErr), qPrintable(strErr));
+        QVERIFY(QTest::qWaitFor([&] { return remote.bank.getInt32(200) == 1 && remote.bank.getInt32(202) == 33; }, 3000));
+        QVERIFY(QTest::qWaitFor([&] { return remote.nReads > 0; }, 1000));
+        QCOMPARE(server.clientReadBack().nTrigAddr, 200);
+        QCOMPARE(server.clientReadBack().nReplyAddr, 250);
+        QCOMPARE(server.clientReadBack().nReplyCount, 10);
+        QCOMPARE(server.clientReadBack().nAnsTrigAddr, 250);
+        QCOMPARE(server.clientReadBack().nIntervalMs, 20);
+        QCOMPARE(server.clientReadBack().nTimeoutMs, 4000);
+        for (int nAddr : remote.vecReadAddrs) {
+            QCOMPARE(nAddr, 250);  // 只读新回复区
+        }
+        remote.bank.setInt32(252, 33);
+        remote.bank.setInt32(250, 1);
+        QVERIFY(QTest::qWaitFor([&] { return bFinished.load(); }, 5000));
+        QVERIFY2(bOk, qPrintable(strFinishErr));
+        // 20261129 ZJH 脚本结束: 恢复配置参数
+        QVERIFY(QTest::qWaitFor([&] { return server.clientReadBack().nTrigAddr == 100; }, 1000));
+        QCOMPARE(server.clientReadBack().nReplyAddr, 150);
+        QCOMPARE(server.clientReadBack().nTimeoutMs, 30000);
         engine.waitForDone(1000);
     }
 

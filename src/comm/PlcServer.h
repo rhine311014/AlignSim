@@ -13,6 +13,7 @@
 #include <atomic>
 #include <deque>
 #include <memory>
+#include <vector>
 
 class QTcpSocket;
 class QTimer;
@@ -28,6 +29,14 @@ struct ClientReadBackConfig {
     int nIntervalMs = 10;             // 读回周期 (同 handshake pollMs; 上一次读未应答时不重发)
     int nTimeoutMs = 30000;           // 读回总超时 (同 handshake timeoutMs)
     int nRequestTimeoutMs = 1000;     // 单次读请求无应答超时: 超时后作废, 重新发读
+
+    // 20261129 ZJH 全部字段相等
+    bool sameAs(const ClientReadBackConfig& o) const
+    {
+        return nTrigAddr == o.nTrigAddr && nReplyAddr == o.nReplyAddr && nReplyCount == o.nReplyCount
+               && nAnsTrigAddr == o.nAnsTrigAddr && nIntervalMs == o.nIntervalMs && nTimeoutMs == o.nTimeoutMs
+               && nRequestTimeoutMs == o.nRequestTimeoutMs;
+    }
 };
 
 class PlcServer : public QObject
@@ -52,9 +61,18 @@ public:
     // 20261129 ZJH 开启时: 本机改值推送远端 + 置触发后按需读回远端回复区 (见 ClientReadBackConfig); 关闭时两者都停
     void setClientMasterPoll(bool bEnabled);
     bool isClientMasterPoll() const { return m_bClientMasterPoll; }
-    // 20261129 ZJH 按需读回参数 (非法值返回 false 且不修改); 正在读回时立即停止, 等下次置触发按新参数开始
+    // 20261129 ZJH 按需读回的配置参数 (comm.readBack; 非法值返回 false 且不修改); 参数有变化且正在读回时立即停止,
+    //   等下次置触发按新参数开始. 只在本对象线程调用
     bool setClientReadBack(const ClientReadBackConfig& cfg);
+    // 20261129 ZJH 当前生效的读回参数 (脚本覆盖时为覆盖值, 否则为配置参数); 只在本对象线程读
     const ClientReadBackConfig& clientReadBack() const { return m_cfgReadBack; }
+    // 20261129 ZJH 校验读回参数 (纯函数, 任意线程); 非法时 pErr 给出中文原因
+    static bool validateReadBack(const ClientReadBackConfig& cfg, QString* pErr);
+    // 20261129 ZJH 【任意线程】脚本覆盖读回参数 (handshake 按实际 regs/pollMs/timeoutMs 设置); 排队到本对象线程执行,
+    //   单次请求超时沿用配置值; 调用前须先用 validateReadBack 校验
+    void requestReadBackOverride(const ClientReadBackConfig& cfg);
+    // 20261129 ZJH 【任意线程】撤销脚本覆盖, 恢复配置参数 (脚本结束时由 LuaEngine 调用)
+    void requestReadBackReset();
     bool isReadBackActive() const { return m_bReadBackActive; }
 
     // 20261026 ZJH 客户端模式下主动向远端发送一次批量写/读请求
@@ -97,6 +115,8 @@ private:
     void onClientReadError();
     // 20261129 ZJH 按需读回启停; strReason 非空时记日志 (bError 红字)
     void startReadBack();
+    // 20261129 ZJH 切换生效的读回参数 (本对象线程): 与当前相同则什么都不做, 否则停止进行中的读回后替换
+    void applyReadBack(const ClientReadBackConfig& cfg);
     void stopReadBack(const QString& strReason, bool bError);
     // 20261129 ZJH 本机寄存器变化 [nAddr, nAddr+nCount) 是否覆盖触发寄存器 → 开始/停止读回
     void checkReadBackTrigger(int nAddr, int nCount);
@@ -133,7 +153,9 @@ private:
     };
     std::deque<PendingRead> m_deqPendingReads;
     bool m_bLastReqWasWrite = false;                // 最近一次主动请求是否为写 (错误应答归属判断)
-    ClientReadBackConfig m_cfgReadBack;             // 20261129 ZJH 按需读回参数
+    ClientReadBackConfig m_cfgReadBack;             // 20261129 ZJH 当前生效的按需读回参数
+    ClientReadBackConfig m_cfgReadBackBase;         // 20261129 ZJH 配置参数 (comm.readBack), 脚本覆盖撤销后恢复为它
+    std::vector<uint16_t> m_vecReadBackCandidate;   // 20261129 ZJH 上一次读到的回复区 (触发非 0, 待第二次读确认); 空 = 无
     bool m_bReadBackActive = false;                 // 20261129 ZJH 是否正在按需读回
     qint64 m_nReadBackStartMs = 0;                  // 20261129 ZJH 本轮读回开始时刻 (m_tmMono)
     QElapsedTimer m_tmMono;                         // 20261129 ZJH 单调计时 (读回超时/单次请求超时)

@@ -324,6 +324,28 @@ private slots:
         QObject::disconnect(conn);
     }
 
+    void setPlcReadBackArgs()
+    {
+        // 20261129 ZJH SetPlcReadBack: 没有通信对象时返回 false (服务端/测试环境照常跑); 参数非法明确报错
+        Fixture fx;
+        QString strErr;
+        QVERIFY2(runSync(fx, "assert(SetPlcReadBack('D100', 'D150', { 'D150', 'D152', 'D154', 'D156', 'D158' }, 10, 30000) == false)\n",
+                         strErr), qPrintable(strErr));
+        // 20261129 ZJH 回复区跨度超过 64 字
+        QVERIFY(!runSync(fx, "SetPlcReadBack('D100', 'D150', { 'D150', 'D300' }, 10, 30000)\n", strErr));
+        QVERIFY2(strErr.contains(QStringLiteral("SetPlcReadBack")), qPrintable(strErr));
+        // 20261129 ZJH 回复触发本身算进回复区 (D140 + D150~D153 → D140×14, 合法)
+        QVERIFY2(runSync(fx, "assert(SetPlcReadBack('D100', 'D140', { 'D150', 'D152' }, 10, 30000) == false)\n", strErr),
+                 qPrintable(strErr));
+        // 20261129 ZJH 寄存器地址不认识
+        QVERIFY(!runSync(fx, "SetPlcReadBack('X100', 'D150', { 'D150' }, 10, 30000)\n", strErr));
+        QVERIFY(!runSync(fx, "SetPlcReadBack('D100', 'D150', { 'Y2' }, 10, 30000)\n", strErr));
+        // 20261129 ZJH 周期/超时非正
+        QVERIFY(!runSync(fx, "SetPlcReadBack('D100', 'D150', { 'D150' }, 0, 30000)\n", strErr));
+        QVERIFY(!runSync(fx, "SetPlcReadBack('D100', 'D150', { 'D150' }, 10, -1)\n", strErr));
+        QVERIFY(!runSync(fx, "SetPlcReadBack('D100', 'D150', {}, 10, 30000)\n", strErr));
+    }
+
     void handshakeMoveFailCodeInvalid()
     {
         // 20261129 ZJH moveFailCode 不是数字也不是 false: 明确报错 (不认识的输入不能悄悄按默认处理)

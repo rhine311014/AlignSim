@@ -115,6 +115,10 @@ function M.run(opt)
         error(string.format("handshake: moveFailCode 须为整数或 false, 实际为 %s (%s)", tostring(moveFailCode), type(moveFailCode)), 2)
     end
 
+    -- 20261129 ZJH 客户端主站读回参数跟随本次实际使用的 regs / pollMs / timeoutMs (服务端模式下无影响);
+    --   回复区 = 回复触发/回复码/目标位置覆盖的连续区间; 脚本结束后自动恢复配置 comm.readBack
+    SetPlcReadBack(regs.trig, regs.ansTrig, { regs.ansTrig, regs.ansCode, regs.target[1], regs.target[2], regs.target[3] },
+                   pollMs, timeoutMs)
     SelectStage(opt.stage or "align")
     if opt.record then
         CalibBegin(opt.name or ("cmd" .. cmd))

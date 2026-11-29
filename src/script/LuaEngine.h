@@ -23,6 +23,8 @@
 //   验证  : GetActualPose()→x,y,θ (实际, 含误差)  MovePoseBy(dx,dy,dθ)  GetRotCenter(["nominal"|"actual"])→x,y
 //           GetAlignCentroids()→对象质心x,y,目标质心x,y   CsvBegin(name,{表头})→path  CsvRow({值})  CsvEnd()→path,行数
 //   说明  : GetPose/WritePose 为指令位姿; 误差注入开启且设了速度时, 所有脚本移动按速度插补并等整定时间
+//   通信  : SetPlcReadBack(触发, 回复触发, {回复区寄存器...}, 周期ms, 超时ms)→是否已交给通信 —— 客户端主站读回参数跟随脚本
+//           (回复区 = 各寄存器按 Int32 覆盖的最小连续区间; 脚本结束自动恢复配置 comm.readBack)
 //   模块  : require("handshake") 从 scripts/ 与 scripts/lib/ 加载 (支持中文路径)
 #pragma once
 
@@ -34,6 +36,7 @@
 #include <atomic>
 #include <memory>
 
+class PlcServer;
 class RegisterBank;
 class Stage;
 class AlignScene;
@@ -48,6 +51,7 @@ struct LuaContext {
     PickScene* pPickScene = nullptr;
     QString strScriptDir;  // require 模块搜索目录 (scripts)
     QString strLogDir;     // 标定记录 CSV 目录 (logs)
+    PlcServer* pServer = nullptr;  // 20261129 ZJH 通信对象 (SetPlcReadBack 用; 为空时该函数什么都不做, 返回 false)
 };
 
 class LuaEngine : public QObject
