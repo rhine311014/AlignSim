@@ -12,6 +12,7 @@ verify.run{
     tolDeg         = 0.005,
     useVision      = false,
     visionCmd      = 33,
+    station        = { no = 1 },
     idealRotCenter = "actual",
     maxIter        = 5,
 }

@@ -1,5 +1,19 @@
 # 开发记录
 
+## [2026-12-09]
+
+### 06:32 - 握手改按枢视协议 v0.2
+- **修改文件**: `scripts/lib/pivot.lua` (新增), `scripts/lib/handshake.lua` (删除), `scripts/标定_FCLB_对位平台.lua`, `scripts/标定_FCLB_拾取头.lua`, `scripts/标定_FCLB_双爪拾取头.lua`, `scripts/对位_FAAL.lua`, `scripts/对位_FAAC.lua`, `scripts/大视野拾取.lua`, `scripts/lib/verify.lua`, `scripts/验证_重复性.lua`, `scripts/验证_精度.lua` (修改), `scripts/枢视_复位.lua`, `scripts/枢视_检测.lua`, `scripts/枢视_产品ID.lua`, `scripts/枢视_双工位同时触发.lua`, `scripts/枢视_心跳监视.lua` (新增), `src/gui/RegisterTableWidget.cpp`, `src/script/LuaEngine.h`, `tests/test_lua.cpp`, `联调说明.md`
+- **修改类型**: 新增 / 修改 / 删除
+- **修改内容**: 按 `D:\PivotVision\docs\PLC通信协议.md` v0.2: 每工位独立握手区 (16 项) / 结果区 / ID 区 (默认 D100n / D1000n / D1000n+500), 单双字与 X/Y/θ 小数位可设; 回复码 1 OK / 2 去移动 / 3 NG + 原因码, 去移动目标从结果区第 1 件读; 到位拍照发 3 (原 101 作废); 读完同一次扫描先清触发再清回复触发; 等回复时查心跳 (默认 3 s 不翻转报视觉异常), 开始前提示运行位 / 报警; 对位不循环回 1 时走到结果目标; 拾取改 38 + 逐件 80; 新增复位 / 检测 (数据格) / SN 收发 (85/97) / 两工位同时触发 / 心跳监视脚本。模拟器自用回写 (残差、拾取误差、验证汇总) 由 D200/D300 起移到 D9000 起, 不占工位地址块。寄存器表说明与快捷触发按新地址 (原按钮写 4/1/20 本就不对)。test_lua 用模拟视觉重写握手用例并新增: 对位循环 / 不循环、NG 原因、超时清触发、心跳停 / 心跳正常、一次全发 + 数据格、逐件发、单字 + 小数位 2、ID 编解码与互换、全部脚本语法检查。验证: 0 警告, ctest 8/8 (test_lua 18 例); 变异 4 处 (MMVA 写回 101 / 不清回复触发 / 数据区起点按本次件数 / 脚本语法错) 全被打红
+- **关联功能**: 枢视 PLC 联调
+
+### 06:22 - 升级 Qt 6.12 重新编译
+- **修改文件**: `CMakePresets.json` (新增), `CMakeLists.txt`
+- **修改类型**: 新增 / 修改
+- **修改内容**: Qt 6.10.1 已卸载 (旧 build 与系统 PATH 仍指向它, exe 起不来); 照搬枢视预设 (VS 2026 x64, Qt E:/DevelopmentTools/QT/6.12.0/msvc2022_64), `cmake --preset vs2026 --fresh` 重新配置; AlignSim 构建后跑 windeployqt 把 Qt 运行库拷到 exe 旁, 测试经 ctest 前置 Qt bin 到 PATH。「铺满目标屏」/ 全屏自动铺满 (11-09 已提交) 与未提交的 11-05/11-06 改动一并编入。验证: 全量重编 0 警告, ctest 8/8, 去掉 PATH 里的 Qt 后 exe 能正常启动
+- **关联功能**: 构建环境
+
 ## [2026-11-09]
 
 ### 08:15 - 拍屏标定失败防呆

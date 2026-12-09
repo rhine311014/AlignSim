@@ -13,8 +13,9 @@ verify.run{
     offset         = { 0.5, -0.3, 0.2 },    -- 固定来料偏差 ΔX(mm) ΔY(mm) Δθ(°)
     tolUm          = 5.0,                   -- 合格标准 ±µm
     tolDeg         = 0.005,                 -- 合格标准 ±°
-    useVision      = false,                 -- true: 走 FAAC 握手由视觉软件对位
+    useVision      = false,                 -- true: 走枢视对位握手由视觉软件对位
     visionCmd      = 33,                    -- 视觉对位指令码 (FAAC=33 / FAAL=32)
+    station        = { no = 1 },            -- 枢视工位设置 (pivot.station 参数)
     idealRotCenter = "actual",              -- 理想视觉用的旋转中心: "actual" 标定完美 / "nominal" 未标定
     maxIter        = 5,                     -- 理想视觉最多迭代次数
 }

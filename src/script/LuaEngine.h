@@ -23,7 +23,7 @@
 //   验证  : GetActualPose()→x,y,θ (实际, 含误差)  MovePoseBy(dx,dy,dθ)  GetRotCenter(["nominal"|"actual"])→x,y
 //           GetAlignCentroids()→对象质心x,y,目标质心x,y   CsvBegin(name,{表头})→path  CsvRow({值})  CsvEnd()→path,行数
 //   说明  : GetPose/WritePose 为指令位姿; 误差注入开启且设了速度时, 所有脚本移动按速度插补并等整定时间
-//   模块  : require("handshake") 从 scripts/ 与 scripts/lib/ 加载 (支持中文路径)
+//   模块  : require("pivot") 从 scripts/ 与 scripts/lib/ 加载 (支持中文路径); 20261209 ZJH 枢视协议 v0.2 握手库为 pivot
 #pragma once
 
 #include <QHash>
