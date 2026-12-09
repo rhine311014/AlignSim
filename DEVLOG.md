@@ -2,6 +2,12 @@
 
 ## [2026-12-09]
 
+### 08:05 - W 区单独存储，一键铺满目标屏
+- **修改文件**: `src/core/RegisterBank.h`, `src/comm/BoardSimProtocol.h/.cpp`, `src/script/LuaEngine.cpp`, `src/gui/RegisterTableWidget.h/.cpp`, `src/gui/MainWindow.h/.cpp`, `src/gui/AlignView.h/.cpp`, `src/gui/PickPage.h/.cpp`, `src/gui/AlignPage.h/.cpp`, `scripts/lib/pivot.lua`, `tests/test_protocols.cpp`, `tests/test_lua.cpp`, `联调说明.md`
+- **修改类型**: 新增 / 修改
+- **修改内容**: 链接寄存器 W 单独一块 (RegisterBank::linkW, W0~WFFFF), 三菱板卡仿真的 W 读写落这里不再混进 D; 通信寄存器页加「区域」D / W 切换 (W 地址十六进制大写, 快捷 W0 / W100 / W200 / W300, D 区的快照与快捷触发在 W 区隐藏, 备注分开存); 脚本地址支持 'W1A0' (十六进制), pivot.station 加 dev = "W"。大视野拾取 / 对位模拟页加目标屏下拉 (默认第一块副屏, 插拔屏自动刷新) 和「铺满目标屏」: 按视野宽高算刚好铺满该屏的 px/mm (逻辑像素, 向下取 0.001), 开固定比例并把视图弹到该屏全屏, 已开固定比例且要改比例时先提示标定作废。测试: boardSim_basic 改查 W 落 W 区, pivotTwoStepW 改用 dev = "W" 并测 'W1A0' 读写与非法 W 地址。全量 8/8, 0 警告
+- **关联功能**: 枢视三菱板卡联调、拍屏
+
 ### 07:50 - 新增三菱板卡仿真协议
 - **修改文件**: `src/comm/BoardSimProtocol.h/.cpp` (新增), `src/comm/ProtocolFactory.h/.cpp`, `src/comm/PlcServer.cpp`, `src/core/AppConfig.cpp`, `CMakeLists.txt`, `scripts/lib/pivot.lua`, `scripts/枢视_双工位同时触发.lua`, `tests/test_protocols.cpp`, `tests/test_lua.cpp`, `联调说明.md`
 - **修改类型**: 新增 / 修改

@@ -22,6 +22,8 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPixmap>
+#include <QMessageBox>
+#include <QScreen>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSpinBox>
@@ -82,6 +84,11 @@ PickPage::PickPage(PickScene* pScene, QWidget* pParent)
     auto* pBtnPop = new QPushButton(QStringLiteral("弹出视图 (F11)"), pViewCard);
     auto* pBtnSaveSnap = new QPushButton(QStringLiteral("保存拍屏图"), pViewCard);
     pBtnSaveSnap->setToolTip(QStringLiteral("把当前大视野渲染保存为高对比度 PNG 图像到 logs/ 目录"));
+    m_pComboScreen = new QComboBox(pViewCard);  // 20261209 ZJH 目标屏
+    fillScreenCombo(m_pComboScreen);
+    auto* pBtnFit = new QPushButton(QStringLiteral("铺满目标屏"), pViewCard);
+    pBtnFit->setProperty("primary", true);
+    pBtnFit->setToolTip(QStringLiteral("按「视野 宽/高」算出刚好铺满目标屏的 px/mm, 开固定比例, 弹出视图到目标屏全屏 (Esc 退出全屏)"));
 
     pTopRow1->addWidget(m_pChkFixed);
     pTopRow1->addWidget(m_pSpinPxPerMm);
@@ -89,6 +96,8 @@ PickPage::PickPage(PickScene* pScene, QWidget* pParent)
     pTopRow1->addWidget(pBtnSpawn);
     pTopRow1->addWidget(pBtnConveyor);
     pTopRow1->addWidget(pBtnPop);
+    pTopRow1->addWidget(m_pComboScreen);
+    pTopRow1->addWidget(pBtnFit);
     pTopRow1->addWidget(pBtnSaveSnap);
     pViewCardLayout->addLayout(pTopRow1);
 
@@ -436,6 +445,7 @@ PickPage::PickPage(PickScene* pScene, QWidget* pParent)
         }
     });
     connect(pBtnPop, &QPushButton::clicked, this, &PickPage::onPopout);
+    connect(pBtnFit, &QPushButton::clicked, this, &PickPage::onFitScreen);
     connect(pBtnSaveSnap, &QPushButton::clicked, this, [this] {
         if (!m_lstViews.isEmpty() && m_lstViews.first()) {
             const QString strDir = QCoreApplication::applicationDirPath() + QStringLiteral("/logs");
@@ -705,6 +715,28 @@ void PickPage::onPopout()
 {
     auto* pWin = new ViewWindow(createView(nullptr), QStringLiteral("大视野拾取"), nullptr);
     pWin->show();
+}
+
+void PickPage::onFitScreen()
+{
+    QScreen* pScreen = comboScreen(m_pComboScreen);
+    const double dFit = fitPxPerMm(pScreen, m_pSpinFieldW->value(), m_pSpinFieldH->value());
+    if (dFit <= 0.0) {
+        return;
+    }
+    // 20261209 ZJH 已开固定比例且比例要变: 标定会失效, 先问
+    if (m_pChkFixed->isChecked() && std::abs(m_pSpinPxPerMm->value() - dFit) > 1e-9
+        && QMessageBox::question(this, QStringLiteral("铺满目标屏"),
+                                 QStringLiteral("比例要从 %1 改成 %2 px/mm, 改了之后原来的标定就不对了 (要重新标定)。继续?")
+                                     .arg(m_pSpinPxPerMm->value(), 0, 'f', 3).arg(dFit, 0, 'f', 3))
+               != QMessageBox::Yes) {
+        return;
+    }
+    m_pSpinPxPerMm->setValue(dFit);
+    m_pChkFixed->setChecked(true);
+    onDisplayChanged();  // 写进场景显示设置
+    auto* pWin = new ViewWindow(createView(nullptr), QStringLiteral("大视野拾取"), nullptr);
+    pWin->showFullScreenOn(pScreen);
 }
 
 void PickPage::refresh()

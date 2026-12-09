@@ -39,6 +39,7 @@ private slots:
     void onPlace();                                // 手动放下
     void onStepAutoPick();                         // 20261106 ZJH 自动连续拾取演练单步
     void onPopout();                               // 弹出视图窗口
+    void onFitScreen();                            // 20261209 ZJH 铺满目标屏: 算 px/mm、开固定比例、弹到目标屏全屏
     void refresh();                                // 刷新产品表与结果
     void onDisplayChanged();                       // 显示控件 → 场景显示配置
 
@@ -48,6 +49,7 @@ private:
     PickScene* m_pScene = nullptr;            // 场景 (不持有)
     QList<QPointer<PickView>> m_lstViews;     // 所有视图
     QCheckBox* m_pChkFixed = nullptr;         // 固定比例
+    QComboBox* m_pComboScreen = nullptr;      // 20261209 ZJH 目标屏
     QDoubleSpinBox* m_pSpinPxPerMm = nullptr; // 固定比例 px/mm
     QCheckBox* m_pChkShowStage = nullptr;     // 20261026 ZJH 显示拾取头(平台/吸嘴十字)
     QCheckBox* m_pChkCalibMark = nullptr;     // 显示标定 Mark

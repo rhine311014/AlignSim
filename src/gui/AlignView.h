@@ -9,7 +9,9 @@
 #include <QWidget>
 
 class AlignScene;
+class QComboBox;
 class QPainter;
+class QScreen;
 
 // 20261024 ZJH 世界坐标 (mm) ↔ 屏幕像素 的映射, 等比缩放居中
 class WorldViewMapper
@@ -91,6 +93,8 @@ class ViewWindow : public QWidget
 public:
     // 20261024 ZJH 接管 pView 的所有权
     ViewWindow(QWidget* pView, const QString& strTitle, QWidget* pParent = nullptr);
+    // 20261209 ZJH 放到 pScreen 上全屏 (先挪到该屏再全屏, 否则会在主屏全屏)
+    void showFullScreenOn(QScreen* pScreen);
 
 protected:
     void keyPressEvent(QKeyEvent* pEvent) override;
@@ -99,6 +103,13 @@ protected:
 private:
     void toggleFullScreen();  // 切换全屏
 };
+
+// 20261209 ZJH 「铺满目标屏」共用: 目标屏下拉框填各显示器 (默认第一块副屏, 拍屏的那块), 插拔显示器时自动刷新
+void fillScreenCombo(QComboBox* pCombo);
+// 20261209 ZJH 下拉框选中的屏 (越界退回主屏)
+QScreen* comboScreen(const QComboBox* pCombo);
+// 20261209 ZJH 让 dWidthMm × dHeightMm 的视野刚好铺满 pScreen 的最大 px/mm (按逻辑像素, 与视图绘制同一单位; 向下取 0.001)
+double fitPxPerMm(const QScreen* pScreen, double dWidthMm, double dHeightMm);
 
 // 20261024 ZJH 绘制一个 Mark (painter 已处于 mm 局部坐标系)
 // nShape: MarkShape 数值; dSize: 外形 mm; dLineWidth: 线宽 mm; bDefect: 是否在边缘叠加微小缺口/污渍瑕疵

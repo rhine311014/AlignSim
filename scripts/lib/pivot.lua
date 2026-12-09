@@ -33,10 +33,11 @@
 --   timeoutMs  等回复超时 (默认 30000)
 --   pollMs     轮询间隔 (默认 10)
 --   out        视觉发送区偏移 (默认 0; 枢视用三菱板卡 W 时填与枢视相同的值, 如 0x200): 视觉写的项 (握手 8~15 项、结果区、读码写回的 ID) 在 地址 + out
+--   dev        "D" (默认) | "W": W 时所有地址落在链接寄存器 W 区 (通信寄存器页选 W 区可看), 地址按十六进制写
 --   twoStep    两步握手 (默认 false; 板卡 W 时 true): PLC 读完只清触发, 等视觉把回复触发清回 0 再发下一条
 --
 -- 板卡 W 方式 (W 每字只能一个站写) 的用法: 模拟器通信选「三菱板卡仿真」, 地址按十六进制写, 例:
---   local st = pv.station{ no = 1, hs = 0x100, res = 0x120, idAddr = 0x180, out = 0x200, twoStep = true }
+--   local st = pv.station{ no = 1, dev = "W", hs = 0x100, res = 0x120, idAddr = 0x180, out = 0x200, twoStep = true }
 
 local M = {}
 
@@ -109,6 +110,7 @@ function M.station(opt)
     st.pollMs    = opt.pollMs or 10
     st.out       = opt.out or 0           -- 20261209 ZJH 视觉发送区偏移 (板卡 W)
     st.twoStep   = opt.twoStep or false   -- 20261209 ZJH 两步握手 (板卡 W)
+    st.dev       = opt.dev or "D"         -- 20261209 ZJH 软元件: "D" 或 "W" (链接寄存器 W 区)
     -- 20261209 ZJH 双字首地址必须偶数 (与枢视自检一致), 写错了当场报错, 不带病联调
     if st.double and (st.hs % 2 ~= 0 or st.res % 2 ~= 0 or st.out % 2 ~= 0) then
         error(string.format("工位%d 双字模式首地址必须是偶数 (握手 D%d, 结果 D%d)", st.no, st.hs, st.res))
@@ -135,10 +137,16 @@ function Station:resAddr(k)
     return self.res + k * self:itemWords() + self.out
 end
 
+-- 20261209 ZJH 地址 → 寄存器接口用的地址 (W 区写成 "W1A0" 字符串)
+function Station:ref(nAddr)
+    if self.dev == "W" then return string.format("W%X", nAddr) end
+    return nAddr
+end
+
 -- 20261209 ZJH 读一项 (按字长)
 function Station:getItem(nAddr)
-    if self.double then return GetInt32(nAddr) end
-    return GetInt16(nAddr)
+    if self.double then return GetInt32(self:ref(nAddr)) end
+    return GetInt16(self:ref(nAddr))
 end
 
 -- 20261209 ZJH 写一项 (按字长); 装不下当场报错 —— PLC 侧写超范围的值是脚本配置错误
@@ -148,12 +156,12 @@ function Station:setItem(nAddr, nValue)
         if nValue < -2147483648 or nValue > 2147483647 then
             error(string.format("D%d 值 %d 超出双字范围", nAddr, nValue))
         end
-        SetInt32(nAddr, nValue)
+        SetInt32(self:ref(nAddr), nValue)
     else
         if nValue < -32768 or nValue > 32767 then
             error(string.format("D%d 值 %d 超出单字范围 (改双字或减小数位)", nAddr, nValue))
         end
-        SetInt16(nAddr, nValue)
+        SetInt16(self:ref(nAddr), nValue)
     end
 end
 
@@ -458,7 +466,7 @@ end
 function Station:writeId(strId)
     local nMaxChars = (self.idWords - 1) * 2
     strId = string.sub(strId or "", 1, nMaxChars)
-    SetInt16(self.idAddr, #strId)
+    SetInt16(self:ref(self.idAddr), #strId)
     for w = 1, self.idWords - 1 do
         local c1 = string.byte(strId, 2 * w - 1) or 0
         local c2 = string.byte(strId, 2 * w) or 0
@@ -466,19 +474,19 @@ function Station:writeId(strId)
         if self.idSwap then lo, hi = c2, c1 end
         local nWord = lo + hi * 256
         if nWord >= 32768 then nWord = nWord - 65536 end  -- 按有符号 16 位写
-        SetInt16(self.idAddr + w, nWord)
+        SetInt16(self:ref(self.idAddr + w), nWord)
     end
 end
 
 -- 20261209 ZJH 读产品 ID (视觉 → PLC)
 function Station:readId()
     local nBase = self.idAddr + self.out  -- 20261209 ZJH 视觉写回的 ID 在发送区 (板卡 W 时加偏移)
-    local nChars = GetInt16(nBase)
+    local nChars = GetInt16(self:ref(nBase))
     local nMaxChars = (self.idWords - 1) * 2
     if nChars < 0 or nChars > nMaxChars then nChars = nMaxChars end
     local bytes = {}
     for w = 1, self.idWords - 1 do
-        local nWord = GetInt16(nBase + w) & 0xFFFF
+        local nWord = GetInt16(self:ref(nBase + w)) & 0xFFFF
         local lo, hi = nWord & 0xFF, (nWord >> 8) & 0xFF
         if self.idSwap then lo, hi = hi, lo end
         bytes[#bytes + 1] = lo

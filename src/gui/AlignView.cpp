@@ -4,13 +4,19 @@
 #include "motion/Stage.h"
 #include "sim/AlignScene.h"
 
+#include <QComboBox>
+#include <QGuiApplication>
 #include <QKeyEvent>
+#include <QScreen>
+#include <QWindow>
 #include <QLinearGradient>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QVBoxLayout>
 #include <QWheelEvent>
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 
 namespace {
@@ -710,6 +716,63 @@ void ViewWindow::keyPressEvent(QKeyEvent* pEvent)
 void ViewWindow::mouseDoubleClickEvent(QMouseEvent*)
 {
     toggleFullScreen();
+}
+
+void ViewWindow::showFullScreenOn(QScreen* pScreen)
+{
+    if (pScreen) {
+        setGeometry(pScreen->geometry().adjusted(50, 50, -50, -50));  // 先放到目标屏
+        winId();  // 创建原生窗口句柄
+        if (windowHandle()) {
+            windowHandle()->setScreen(pScreen);
+        }
+    }
+    showFullScreen();
+    raise();
+    activateWindow();
+}
+
+void fillScreenCombo(QComboBox* pCombo)
+{
+    // 20261209 ZJH 重填: 每块屏 名称 + 逻辑分辨率 (视图按逻辑像素画) + 缩放
+    auto refill = [pCombo] {
+        const int nKeep = pCombo->currentIndex();
+        const QSignalBlocker blocker(pCombo);
+        pCombo->clear();
+        const QList<QScreen*> lstScreens = QGuiApplication::screens();
+        int nDefault = 0;  // 默认第一块副屏 (只有一块屏时用主屏)
+        for (int i = 0; i < lstScreens.size(); ++i) {
+            QScreen* pScreen = lstScreens[i];
+            const QSize size = pScreen->geometry().size();
+            pCombo->addItem(QStringLiteral("屏%1 %2×%3%4").arg(i + 1).arg(size.width()).arg(size.height())
+                                .arg(pScreen == QGuiApplication::primaryScreen() ? QStringLiteral(" (主屏)") : QString()));
+            if (nDefault == 0 && pScreen != QGuiApplication::primaryScreen()) {
+                nDefault = i;
+            }
+        }
+        pCombo->setCurrentIndex(nKeep >= 0 && nKeep < pCombo->count() ? nKeep : nDefault);
+    };
+    pCombo->setToolTip(QStringLiteral("目标屏: 相机对着拍的那块显示器"));
+    refill();  // 首次: 框是空的, 按默认副屏选
+    QObject::connect(qApp, &QGuiApplication::screenAdded, pCombo, refill);
+    QObject::connect(qApp, &QGuiApplication::screenRemoved, pCombo, refill);
+}
+
+QScreen* comboScreen(const QComboBox* pCombo)
+{
+    const QList<QScreen*> lstScreens = QGuiApplication::screens();
+    const int nIndex = pCombo->currentIndex();
+    return (nIndex >= 0 && nIndex < lstScreens.size()) ? lstScreens[nIndex] : QGuiApplication::primaryScreen();
+}
+
+double fitPxPerMm(const QScreen* pScreen, double dWidthMm, double dHeightMm)
+{
+    if (!pScreen || dWidthMm <= 0.0 || dHeightMm <= 0.0) {
+        return 0.0;  // 参数不对
+    }
+    const QSize size = pScreen->geometry().size();  // 逻辑像素
+    const double dFit = std::min(size.width() / dWidthMm, size.height() / dHeightMm);
+    return std::floor(dFit * 1000.0) / 1000.0;  // 向下取 0.001, 保证放得下
 }
 
 void ViewWindow::toggleFullScreen()

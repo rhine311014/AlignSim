@@ -19,7 +19,9 @@
 #include <QHeaderView>
 #include <QLabel>
 #include <QPixmap>
+#include <QMessageBox>
 #include <QPushButton>
+#include <QScreen>
 #include <QScrollArea>
 #include <QSpinBox>
 #include <QSplitter>
@@ -121,6 +123,11 @@ AlignPage::AlignPage(AlignScene* pScene, QWidget* pParent)
     auto* pBtnPopGlobal = new QPushButton(QStringLiteral("弹出全局"), pViewCard);
     auto* pBtnSaveSnap = new QPushButton(QStringLiteral("保存拍屏图"), pViewCard);
     pBtnSaveSnap->setToolTip(QStringLiteral("将当前选中的相机视图渲染保存为高对比度 PNG 图像到 logs/ 目录"));
+    m_pComboScreen = new QComboBox(pViewCard);  // 20261209 ZJH 目标屏
+    fillScreenCombo(m_pComboScreen);
+    auto* pBtnFit = new QPushButton(QStringLiteral("铺满目标屏"), pViewCard);
+    pBtnFit->setProperty("primary", true);
+    pBtnFit->setToolTip(QStringLiteral("按左边选中相机的视野宽高算出刚好铺满目标屏的 px/mm, 开固定比例, 把该相机视图弹到目标屏全屏 (Esc 退出全屏)"));
 
     pTopRow1->addWidget(new QLabel(QStringLiteral("画面"), pViewCard));
     pTopRow1->addWidget(m_pComboViewMode);
@@ -130,6 +137,8 @@ AlignPage::AlignPage(AlignScene* pScene, QWidget* pParent)
     pTopRow1->addWidget(m_pComboPopCam);
     pTopRow1->addWidget(pBtnPopCam);
     pTopRow1->addWidget(pBtnPopGlobal);
+    pTopRow1->addWidget(m_pComboScreen);
+    pTopRow1->addWidget(pBtnFit);
     pTopRow1->addWidget(pBtnSaveSnap);
     pViewCardLayout->addLayout(pTopRow1);
 
@@ -513,6 +522,7 @@ AlignPage::AlignPage(AlignScene* pScene, QWidget* pParent)
     connect(pBtnRandom, &QPushButton::clicked, this, &AlignPage::onRandomOffset);
     connect(pBtnPopCam, &QPushButton::clicked, this, &AlignPage::onPopoutCamera);
     connect(pBtnPopGlobal, &QPushButton::clicked, this, &AlignPage::onPopoutGlobal);
+    connect(pBtnFit, &QPushButton::clicked, this, &AlignPage::onFitScreen);
     connect(m_pResidualTimer, &QTimer::timeout, this, &AlignPage::refreshResidual);
     // 20261024 ZJH 场景/平台变化 → 节流刷新残差; 相机数量变化 → 重建视图网格
     // 20261026 ZJH 页签不可见时只记脏标记 (脚本跑验证时平台每 20ms 动一次, 不必为看不见的文本反复格式化)
@@ -808,6 +818,34 @@ void AlignPage::onPopoutCamera()
     }
     auto* pWin = new ViewWindow(createView(nIndex, nullptr), m_pComboPopCam->currentText(), nullptr);
     pWin->show();
+}
+
+void AlignPage::onFitScreen()
+{
+    const int nIndex = m_pComboPopCam->currentIndex();
+    const std::vector<AlignCamera> vecCams = m_pScene->cameras();
+    // 20261209 ZJH 没有相机时不弹
+    if (nIndex < 0 || nIndex >= static_cast<int>(vecCams.size())) {
+        return;
+    }
+    QScreen* pScreen = comboScreen(m_pComboScreen);
+    const double dFit = fitPxPerMm(pScreen, vecCams[nIndex].dFovW, vecCams[nIndex].dFovH);
+    if (dFit <= 0.0) {
+        return;
+    }
+    // 20261209 ZJH 已开固定比例且比例要变: 标定会失效, 先问
+    if (m_pChkFixed->isChecked() && std::abs(m_pSpinPxPerMm->value() - dFit) > 1e-9
+        && QMessageBox::question(this, QStringLiteral("铺满目标屏"),
+                                 QStringLiteral("比例要从 %1 改成 %2 px/mm, 改了之后原来的标定就不对了 (要重新标定)。继续?")
+                                     .arg(m_pSpinPxPerMm->value(), 0, 'f', 3).arg(dFit, 0, 'f', 3))
+               != QMessageBox::Yes) {
+        return;
+    }
+    m_pSpinPxPerMm->setValue(dFit);
+    m_pChkFixed->setChecked(true);
+    onDisplayChanged();  // 写进场景显示设置
+    auto* pWin = new ViewWindow(createView(nIndex, nullptr), m_pComboPopCam->currentText(), nullptr);
+    pWin->showFullScreenOn(pScreen);
 }
 
 void AlignPage::onPopoutGlobal()

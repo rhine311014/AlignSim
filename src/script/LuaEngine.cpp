@@ -19,6 +19,7 @@
 #include <QThread>
 #include <chrono>
 #include <cmath>
+#include <cctype>
 #include <cstring>
 
 namespace {
@@ -58,6 +59,18 @@ int checkAddr(lua_State* L, int nArg)
     }
     const char* pszAddr = luaL_checkstring(L, nArg);  // 字符串形式
     const char* p = pszAddr;
+    // 20261209 ZJH 链接寄存器 W: 十六进制 1~4 位 (W0 ~ WFFFF), 落在 W 区 (bankOf 按同一前缀选区)
+    if (p[0] == 'W' || p[0] == 'w') {
+        const size_t nHex = std::strlen(p + 1);
+        bool bHexOk = nHex > 0 && nHex <= 4;
+        for (size_t i = 1; bHexOk && i <= nHex; ++i) {
+            bHexOk = std::isxdigit(static_cast<unsigned char>(p[i])) != 0;
+        }
+        if (!bHexOk) {
+            luaL_error(L, "invalid W address (hex W0..WFFFF): %s", pszAddr);
+        }
+        return static_cast<int>(std::strtol(p + 1, nullptr, 16));  // 返回 W 地址
+    }
     // 20261024 ZJH 跳过前缀 DM / D (大小写均可)
     if ((p[0] == 'D' || p[0] == 'd') && (p[1] == 'M' || p[1] == 'm')) {
         p += 2;
@@ -101,6 +114,22 @@ Stage* checkStage(lua_State* L)
     return pTask->pCurrentStage;  // 返回当前平台
 }
 
+// 20261209 ZJH 第 nArg 个参数的地址落在哪个区: 'W…' 字符串 → W 区, 其余 → D 区
+RegisterBank* bankOf(lua_State* L, int nArg)
+{
+    RegisterBank* pBank = taskOf(L)->ctx.pBank;  // D 区
+    if (lua_type(L, nArg) == LUA_TSTRING) {
+        const char* p = lua_tostring(L, nArg);
+        if (p && (p[0] == 'W' || p[0] == 'w')) {
+            if (!pBank->linkW()) {
+                luaL_error(L, "no W area in this simulator");
+            }
+            return pBank->linkW();  // 返回 W 区
+        }
+    }
+    return pBank;  // 返回 D 区
+}
+
 // ---------------- 寄存器 ----------------
 int luaSetInt16(lua_State* L)
 {
@@ -111,7 +140,7 @@ int luaSetInt16(lua_State* L)
     if (nValue < INT16_MIN || nValue > INT16_MAX) {
         return luaL_error(L, "SetInt16 value out of range (-32768..32767): %I", nValue);
     }
-    taskOf(L)->ctx.pBank->setInt16(nAddr, static_cast<int16_t>(nValue));  // 范围已校验, 转换不丢位
+    bankOf(L, 1)->setInt16(nAddr, static_cast<int16_t>(nValue));  // 范围已校验, 转换不丢位
     return 0;
 }
 
@@ -123,7 +152,7 @@ int luaSetInt32(lua_State* L)
     if (nValue < INT32_MIN || nValue > INT32_MAX) {
         return luaL_error(L, "SetInt32 value out of range (-2147483648..2147483647): %I", nValue);
     }
-    taskOf(L)->ctx.pBank->setInt32(nAddr, static_cast<int32_t>(nValue));  // 范围已校验, 转换不丢位
+    bankOf(L, 1)->setInt32(nAddr, static_cast<int32_t>(nValue));  // 范围已校验, 转换不丢位
     return 0;
 }
 
@@ -131,28 +160,28 @@ int luaSetFloat(lua_State* L)
 {
     const int nAddr = checkAddr32(L, 1);  // 20261126 ZJH 浮点占两个字: 地址最大 65534
     const lua_Number dValue = luaL_checknumber(L, 2);
-    taskOf(L)->ctx.pBank->setFloat(nAddr, static_cast<float>(dValue));
+    bankOf(L, 1)->setFloat(nAddr, static_cast<float>(dValue));
     return 0;
 }
 
 int luaGetInt16(lua_State* L)
 {
     const int nAddr = checkAddr(L, 1);
-    lua_pushinteger(L, taskOf(L)->ctx.pBank->getInt16(nAddr));
+    lua_pushinteger(L, bankOf(L, 1)->getInt16(nAddr));
     return 1;  // 返回 1 个值
 }
 
 int luaGetInt32(lua_State* L)
 {
     const int nAddr = checkAddr32(L, 1);  // 20261126 ZJH 双字接口: 地址最大 65534 (原先 65535 读回 0 不报错)
-    lua_pushinteger(L, taskOf(L)->ctx.pBank->getInt32(nAddr));
+    lua_pushinteger(L, bankOf(L, 1)->getInt32(nAddr));
     return 1;
 }
 
 int luaGetFloat(lua_State* L)
 {
     const int nAddr = checkAddr32(L, 1);  // 20261126 ZJH 浮点占两个字: 地址最大 65534
-    lua_pushnumber(L, taskOf(L)->ctx.pBank->getFloat(nAddr));
+    lua_pushnumber(L, bankOf(L, 1)->getFloat(nAddr));
     return 1;
 }
 

@@ -215,6 +215,8 @@ MainWindow::MainWindow(QWidget* pParent)
     const bool bLoaded = AppConfig::load(AppConfig::defaultPath(), m_settings, strErr);
 
     m_pBank = new RegisterBank(this);
+    m_pBankW = new RegisterBank(this);  // 20261209 ZJH 链接寄存器 W 区 (三菱板卡仿真 / 脚本 'W100')
+    m_pBank->setLinkW(m_pBankW);
     m_pAlignStage = new Stage(QStringLiteral("align"), this);
     m_pPickStage = new Stage(QStringLiteral("pick"), this);
     m_pAlignScene = new AlignScene(m_pAlignStage, this);
