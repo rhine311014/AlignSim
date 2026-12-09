@@ -46,6 +46,49 @@ private:
         return false;
     }
 
+    // 20261209 ZJH 扮演枢视视觉 (协议 v0.2, 双字): 看请求、写回复
+    struct FakeVision {
+        RegisterBank& bank;  // 寄存器
+        int nHs = 100;       // 握手区首地址
+        int nRes = 1000;     // 结果区首地址
+        int hs(int k) const { return nHs + 2 * k; }    // 握手区第 k 项地址
+        int res(int k) const { return nRes + 2 * k; }  // 结果区第 k 项地址
+        // 20261209 ZJH 有指令码为 nCmd 的新请求: 触发非 0、回复触发为 0
+        bool pending(int nCmd) const
+        {
+            return bank.getInt32(hs(0)) != 0 && bank.getInt32(hs(10)) == 0 && bank.getInt32(hs(1)) == nCmd;
+        }
+        // 20261209 ZJH 回复: 先写结果区 (件 {状态, X, Y, θ}、数据格), 再写回显 / 回复码 / 原因码, 最后置回复触发
+        // bWriteCount = false 时不写件数 (逐件发拍照: 件数由调用方先写好)
+        void reply(int nEcho, int nCode, int nReason, const std::vector<std::array<int32_t, 4>>& vecPieces,
+                   const std::vector<int32_t>& vecData = {}, int nMaxPieces = 1, bool bWriteCount = true)
+        {
+            if (bWriteCount) {
+                int nOk = 0;  // OK 件数
+                for (const auto& piece : vecPieces) {
+                    nOk += piece[0] == 1 ? 1 : 0;
+                }
+                bank.setInt32(res(0), static_cast<int32_t>(vecPieces.size()));
+                bank.setInt32(res(1), nOk);
+            }
+            for (size_t i = 0; i < vecPieces.size(); ++i) {  // 各件 4 项
+                for (int f = 0; f < 4; ++f) {
+                    bank.setInt32(res(2 + 4 * static_cast<int>(i) + f), vecPieces[i][f]);
+                }
+            }
+            const int nDataItem = 2 + 4 * nMaxPieces;  // 数据个数的项号
+            bank.setInt32(res(nDataItem), static_cast<int32_t>(vecData.size()));
+            for (size_t k = 0; k < vecData.size(); ++k) {
+                bank.setInt32(res(nDataItem + 1 + static_cast<int>(k)), vecData[k]);
+            }
+            bank.setInt32(hs(11), nEcho);
+            bank.setInt32(hs(12), nCode);
+            bank.setInt32(hs(13), nReason);
+            bank.setInt32(hs(14), 0);
+            bank.setInt32(hs(10), 1);  // 最后置回复触发
+        }
+    };
+
     // 20261024 ZJH 同步运行脚本, 返回是否成功; strErr 输出错误
     static bool runSync(Fixture& fx, const QString& strCode, QString& strErr, int nTimeoutMs = 5000)
     {
@@ -59,6 +102,19 @@ private:
         fx.engine.waitForDone(nTimeoutMs);
         strErr = strFinishErr;
         return bOk;
+    }
+
+    // 20261126 ZJH 读入 观微_握手.lua, 前面拼上全局变量设置 (基址 100, 超时和等心跳时间调短, CSV 写到临时目录)
+    // nWaitSec: 等心跳最多多少秒 (GW_WAIT); 读不到脚本返回空串, 由调用方 QVERIFY 报错
+    static QString guanweiScript(const Fixture& fx, int nCount, int nTimeoutMs, double dWaitSec = 30.0)
+    {
+        QFile fileScript(QString::fromUtf8(ALIGNSIM_SCRIPTS_DIR) + QStringLiteral("/观微_握手.lua"));
+        if (!fileScript.open(QIODevice::ReadOnly)) {
+            return QString();  // 读不到脚本
+        }
+        return QStringLiteral("GW_BASE = 100 GW_COUNT = %1 GW_TIMEOUT = %2 GW_WAIT = %3 GW_CSV = '%4/gw.csv'\n")
+                   .arg(nCount).arg(nTimeoutMs).arg(dWaitSec).arg(fx.logDir.path())
+               + QString::fromUtf8(fileScript.readAll());  // 返回完整脚本文本
     }
 
 private slots:
@@ -142,10 +198,14 @@ private slots:
         QVERIFY(!fx.engine.isRunning(QStringLiteral("loop")));
     }
 
-    void handshakeCalibrationFclb()
+    void pivotCalibrationFclb()
     {
-        // 20261025 ZJH 模拟视觉软件跑 FCLB 标定: 9 点平移 (步长 1mm) + 2 个旋转点 (±1°), 单位 0.001
+        // 20261209 ZJH 枢视协议 v0.2 标定: 发 10 → 视觉回 2 (回显 3) + 目标 → 走 → 发 3 → … → 回 1 (回显 10)
+        // 9 点平移 (步长 1mm) + 2 个旋转点 (±1°), 双字、小数位 3, 工位 1 (握手 D100, 结果 D1000), 位姿模式
         Fixture fx;
+        // 20261105 ZJH 本例核的是 CSV 里 Mark 的屏幕像素: 显式摆两对 Mark 目标 / 对象重合在 (∓20,0), 不依赖预设里对象错开多少
+        fx.alignScene.setMarks({ MarkPair{ QStringLiteral("Mark1"), 0, -20.0, 0.0, 0.0, -20.0, 0.0, 0.0 },
+                                 MarkPair{ QStringLiteral("Mark2"), 0, 20.0, 0.0, 0.0, 20.0, 0.0, 0.0 } });
         AlignDisplay disp;
         disp.bFixedScale = true;  // 开启固定比例, CSV 才有像素列
         disp.dPxPerMm = 10.0;
@@ -156,13 +216,14 @@ private slots:
                 [&](const QString&, bool b, const QString& e) { bFinishedOk = b; strFinishErr = e; }, Qt::DirectConnection);
         QString strErr;
         QVERIFY2(fx.engine.start(QStringLiteral("fclb"),
-                                 "local hs = require('handshake')\n"
-                                 "assert(hs.run{ cmd = 10, stage = 'align', record = true, name = 'test', settleMs = 10 })\n",
+                                 "local pv = require('pivot')\n"
+                                 "local st = pv.station{ no = 1, beatMs = 0 }\n"
+                                 "assert(st:run{ cmd = pv.CMD.FCLB, p1 = 0, record = true, name = 'test', settleMs = 10 })\n",
                                  strErr), qPrintable(strErr));
 
-        RegisterBank& bank = fx.bank;
-        // 20261025 ZJH 等 PLC 触发 FCLB
-        QVERIFY(waitFor([&] { return bank.getInt32(100) == 1 && bank.getInt32(102) == 10; }));
+        FakeVision vision{ fx.bank, 100, 1000 };
+        // 20261209 ZJH 等 PLC 触发 FCLB
+        QVERIFY(waitFor([&] { return vision.pending(10); }));
         std::vector<std::array<int32_t, 3>> vecPoints;
         for (int y = -1; y <= 1; ++y) {
             for (int x = -1; x <= 1; ++x) {
@@ -172,21 +233,18 @@ private slots:
         vecPoints.push_back({ 0, 0, 1000 });
         vecPoints.push_back({ 0, 0, -1000 });
         for (const auto& pt : vecPoints) {  // 逐点下发
-            bank.setInt32(154, pt[0]);
-            bank.setInt32(156, pt[1]);
-            bank.setInt32(158, pt[2]);
-            bank.setInt32(152, 101);  // 继续移动
-            bank.setInt32(150, 1);    // 回复触发
-            // 20261025 ZJH 等 PLC 消费回复、移动到位、回写位置并重新触发 "移动完成"
+            vision.reply(3, 2, 0, { { 1, pt[0], pt[1], pt[2] } });
+            // 20261209 ZJH 等 PLC 收走回复 (回复触发清 0)、走到位、回写位置并发 3 (MMVA) 到位拍照
             QVERIFY2(waitFor([&] {
-                return bank.getInt32(150) == 0 && bank.getInt32(100) == 1 && bank.getInt32(102) == 101
-                    && bank.getInt32(108) == pt[0] && bank.getInt32(110) == pt[1] && bank.getInt32(112) == pt[2];
+                return vision.pending(3) && fx.bank.getInt32(vision.hs(5)) == pt[0]
+                    && fx.bank.getInt32(vision.hs(6)) == pt[1] && fx.bank.getInt32(vision.hs(7)) == pt[2];
             }), qPrintable(QStringLiteral("point %1,%2,%3").arg(pt[0]).arg(pt[1]).arg(pt[2])));
         }
-        bank.setInt32(152, 10);  // 完成
-        bank.setInt32(150, 1);
+        vision.reply(10, 1, 0, {});  // 标定完成
         QVERIFY(fx.engine.waitForDone(3000));
         QVERIFY2(bFinishedOk, qPrintable(strFinishErr));
+        QCOMPARE(fx.bank.getInt32(vision.hs(0)), 0);   // 触发已清
+        QCOMPARE(fx.bank.getInt32(vision.hs(10)), 0);  // 回复触发已清
 
         // 20261025 ZJH 检查 CSV: 表头 + 起始点 + 11 个移动点
         const QStringList lstFiles = QDir(fx.logDir.path()).entryList({ QStringLiteral("*.csv") }, QDir::Files);
@@ -204,34 +262,194 @@ private slots:
         QVERIFY(std::abs(lstCells.value(19).toDouble() - 10.0) < 1e-6);   // Mark1_屏幕px_Y
     }
 
-    void handshakeTimeoutAndBadCode()
+    void pivotAlignNonLoopAndLoop()
     {
         Fixture fx;
-        bool bFinishedOk = true;
+        FakeVision vision{ fx.bank, 100, 1000 };
+        QString strErr;
+        // 20261209 ZJH 不循环: 视觉回 1 (回显 32) + 第 1 件绝对目标, 模拟器走到目标就结束, 不发 3
+        QVERIFY(fx.engine.start(QStringLiteral("faal"),
+                                "local pv = require('pivot')\n"
+                                "local st = pv.station{ beatMs = 0 }\n"
+                                "local ok, n = st:run{ cmd = pv.CMD.FAAL, settleMs = 0 }\n"
+                                "assert(ok and n == 1, 'moves ' .. n)\n", strErr));
+        QVERIFY(waitFor([&] { return vision.pending(32); }));
+        vision.reply(32, 1, 0, { { 1, 500, -300, 200 } });
+        QVERIFY(fx.engine.waitForDone(3000));
+        Pose pose = fx.alignStage.commandedPose();
+        QVERIFY(std::abs(pose.dX - 0.5) < 1e-9 && std::abs(pose.dY + 0.3) < 1e-9 && std::abs(pose.dThetaDeg - 0.2) < 1e-9);
+
+        // 20261209 ZJH 循环: 视觉回 2 + 目标 → 走 → 发 3 → 复检收敛回 1 (不带件); 共走 1 次, 停在去移动的目标
+        QVERIFY(fx.engine.start(QStringLiteral("faac"),
+                                "local pv = require('pivot')\n"
+                                "local st = pv.station{ beatMs = 0 }\n"
+                                "local ok, n = st:run{ cmd = pv.CMD.FAAC, settleMs = 0 }\n"
+                                "assert(ok and n == 1, 'moves ' .. n)\n", strErr));
+        QVERIFY(waitFor([&] { return vision.pending(33); }));
+        vision.reply(3, 2, 0, { { 1, 1000, 2000, -500 } });
+        QVERIFY(waitFor([&] { return vision.pending(3) && fx.bank.getInt32(vision.hs(5)) == 1000; }));
+        vision.reply(33, 1, 0, {});
+        QVERIFY(fx.engine.waitForDone(3000));
+        pose = fx.alignStage.commandedPose();
+        QVERIFY(std::abs(pose.dX - 1.0) < 1e-9 && std::abs(pose.dY - 2.0) < 1e-9 && std::abs(pose.dThetaDeg + 0.5) < 1e-9);
+    }
+
+    void pivotNgTimeoutAndHeartbeat()
+    {
+        Fixture fx;
+        FakeVision vision{ fx.bank, 100, 1000 };
+        bool bFinishedOk = false;
         QString strFinishErr;
         connect(&fx.engine, &LuaEngine::scriptFinished, &fx.engine,
                 [&](const QString&, bool b, const QString& e) { bFinishedOk = b; strFinishErr = e; }, Qt::DirectConnection);
         QString strErr;
-        // 20261025 ZJH 视觉回未知码 → run 返回 false 并给出原因
-        QVERIFY(fx.engine.start(QStringLiteral("bad"),
-                                "local hs = require('handshake')\n"
-                                "local ok, n, msg = hs.run{ cmd = 33 }\n"
-                                "SetInt32('D400', ok and 1 or 0)\n"
-                                "assert(msg:find('异常码'), msg)\n", strErr));
-        QVERIFY(waitFor([&] { return fx.bank.getInt32(100) == 1 && fx.bank.getInt32(102) == 33; }));
-        fx.bank.setInt32(152, 999);
-        fx.bank.setInt32(150, 1);
+        // 20261209 ZJH 回 3 NG 原因 8: run 返回 false, 说明带原因码文字; 结束清触发
+        QVERIFY(fx.engine.start(QStringLiteral("ng"),
+                                "local pv = require('pivot')\n"
+                                "local ok, n, msg, ans = pv.station{ beatMs = 0 }:run{ cmd = 32 }\n"
+                                "assert(not ok and msg:find('没有标定') and ans.reason == 8, msg)\n", strErr));
+        QVERIFY(waitFor([&] { return vision.pending(32); }));
+        vision.reply(32, 3, 8, {});
         QVERIFY(fx.engine.waitForDone(3000));
         QVERIFY2(bFinishedOk, qPrintable(strFinishErr));
-        QCOMPARE(fx.bank.getInt32(400), 0);
-        QCOMPARE(fx.bank.getInt32(100), 0);  // 结束时清触发
-        // 20261025 ZJH 超时: 视觉不回复
+        QCOMPARE(fx.bank.getInt32(vision.hs(0)), 0);
+        // 20261209 ZJH 协议外的回复码
+        QVERIFY(fx.engine.start(QStringLiteral("bad"),
+                                "local pv = require('pivot')\n"
+                                "local ok, n, msg = pv.station{ beatMs = 0 }:run{ cmd = 33 }\n"
+                                "assert(not ok and msg:find('异常码'), msg)\n", strErr));
+        QVERIFY(waitFor([&] { return vision.pending(33); }));
+        vision.reply(33, 999, 0, {});
+        QVERIFY(fx.engine.waitForDone(3000));
+        QVERIFY2(bFinishedOk, qPrintable(strFinishErr));
+        // 20261209 ZJH 超时: 视觉不回复, 超时后清掉触发 (不留一条没人要的请求)
         QVERIFY(fx.engine.start(QStringLiteral("timeout"),
-                                "local hs = require('handshake')\n"
-                                "local ok, n, msg = hs.run{ cmd = 10, timeoutMs = 200 }\n"
+                                "local pv = require('pivot')\n"
+                                "local ok, n, msg = pv.station{ beatMs = 0 }:run{ cmd = 10, timeoutMs = 200 }\n"
                                 "assert(not ok and msg:find('超时'), msg)\n", strErr));
         QVERIFY(fx.engine.waitForDone(3000));
         QVERIFY2(bFinishedOk, qPrintable(strFinishErr));
+        QCOMPARE(fx.bank.getInt32(vision.hs(0)), 0);
+        // 20261209 ZJH 心跳不翻转: 300ms 内报「心跳」, 不必等 5 秒回复超时
+        QElapsedTimer timer;
+        timer.start();
+        QVERIFY(fx.engine.start(QStringLiteral("beat"),
+                                "local pv = require('pivot')\n"
+                                "local ok, n, msg = pv.station{ beatMs = 300 }:run{ cmd = 10, timeoutMs = 5000 }\n"
+                                "assert(not ok and msg:find('心跳'), msg)\n", strErr));
+        QVERIFY(fx.engine.waitForDone(3000));
+        QVERIFY2(bFinishedOk, qPrintable(strFinishErr));
+        QVERIFY2(timer.elapsed() < 2000, qPrintable(QString::number(timer.elapsed())));
+        // 20261209 ZJH 心跳在翻: 视觉晚 600ms 才回复也不误报
+        QVERIFY(fx.engine.start(QStringLiteral("beatOk"),
+                                "local pv = require('pivot')\n"
+                                "local ans, err = pv.station{ beatMs = 300 }:request(pv.CMD.FRST)\n"
+                                "assert(ans and ans.code == 1, err)\n", strErr));
+        QVERIFY(waitFor([&] { return vision.pending(1); }));
+        for (int i = 0; i < 6; ++i) {  // 每 100ms 翻一次心跳
+            fx.bank.setInt32(vision.hs(9), i % 2);
+            QThread::msleep(100);
+        }
+        vision.reply(1, 1, 0, {});
+        QVERIFY(fx.engine.waitForDone(3000));
+        QVERIFY2(bFinishedOk, qPrintable(strFinishErr));
+    }
+
+    void pivotPickAndResultArea()
+    {
+        Fixture fx;
+        FakeVision vision{ fx.bank, 200, 2000 };  // 工位 2 默认地址
+        bool bFinishedOk = false;
+        QString strFinishErr;
+        connect(&fx.engine, &LuaEngine::scriptFinished, &fx.engine,
+                [&](const QString&, bool b, const QString& e) { bFinishedOk = b; strFinishErr = e; }, Qt::DirectConnection);
+        QString strErr;
+        // 20261209 ZJH 一次全发: 38 → 2 件 + 3 个数据格 (数据区起点 = 2 + 4 × 最多件数 4 = 项 18)
+        QVERIFY(fx.engine.start(QStringLiteral("all"),
+                                "local pv = require('pivot')\n"
+                                "local st = pv.station{ no = 2, stage = 'pick', maxPieces = 4, beatMs = 0 }\n"
+                                "local a = assert(st:request(pv.CMD.FALP, { p1 = 2 }))\n"
+                                "assert(a.n == 2 and a.nOk == 1 and #a.pieces == 2, 'n ' .. a.n)\n"
+                                "assert(a.pieces[1].state == 1 and a.pieces[1].x == 12.5 and a.pieces[1].t == -90)\n"
+                                "assert(a.pieces[2].state == 3)\n"
+                                "assert(#a.data == 3 and a.data[2] == -0.25, 'data ' .. #a.data)\n", strErr));
+        QVERIFY(waitFor([&] { return vision.pending(38); }));
+        QCOMPARE(fx.bank.getInt32(vision.hs(2)), 2);  // 参数 1 = 爪号
+        vision.reply(38, 1, 0, { { 1, 12500, 3000, -90000 }, { 3, 0, 0, 0 } }, { 1000, -250, 7 }, 4);
+        QVERIFY(fx.engine.waitForDone(3000));
+        QVERIFY2(bFinishedOk, qPrintable(strFinishErr));
+
+        // 20261209 ZJH 逐件发: 38 只报件数, 再发 80 (参数 1 = 件号) 取每件
+        QVERIFY(fx.engine.start(QStringLiteral("each"),
+                                "local pv = require('pivot')\n"
+                                "local st = pv.station{ no = 2, stage = 'pick', maxPieces = 4, beatMs = 0 }\n"
+                                "local a = assert(st:request(pv.CMD.FALP))\n"
+                                "assert(a.n == 2)\n"
+                                "for k = 1, a.n do\n"
+                                "  local one = assert(st:request(pv.CMD.FGET, { p1 = k }))\n"
+                                "  SetFloat(9500 + 2 * k, one.pieces[1].x)\n"
+                                "end\n", strErr));
+        QVERIFY(waitFor([&] { return vision.pending(38); }));
+        // 20261209 ZJH 逐件发拍照: 件数 2, 不带坐标
+        fx.bank.setInt32(vision.res(0), 2);
+        fx.bank.setInt32(vision.res(1), 2);
+        vision.reply(38, 1, 0, {}, {}, 4, false);
+        for (int k = 1; k <= 2; ++k) {
+            QVERIFY(waitFor([&] { return vision.pending(80) && fx.bank.getInt32(vision.hs(2)) == k; }));
+            vision.reply(80, 1, 0, { { 1, k * 1000, 0, 0 } }, {}, 4);
+        }
+        QVERIFY(fx.engine.waitForDone(3000));
+        QVERIFY2(bFinishedOk, qPrintable(strFinishErr));
+        QCOMPARE(fx.bank.getFloat(9502), 1.0f);
+        QCOMPARE(fx.bank.getFloat(9504), 2.0f);
+    }
+
+    void pivotSingleWordAndId()
+    {
+        Fixture fx;
+        QString strErr;
+        // 20261209 ZJH 单字 + 小数位 2: 第 k 项 = 首地址 + k; 位置 ×100
+        QVERIFY2(runSync(fx, "local pv = require('pivot')\n"
+                             "local st = pv.station{ no = 3, double = false, dec = { 2, 2, 2 } }\n"
+                             "assert(st.hs == 300 and st.res == 3000 and st.idAddr == 3500)\n"
+                             "MovePoseBy(1.234, -4.56, 0.5)\n"
+                             "st:send(pv.CMD.FINS, { p1 = 4 })\n"
+                             "assert(not pcall(st.setItem, st, 300, 40000), 'single word overflow must error')\n"
+                             "assert(not pcall(pv.station, { hs = 101 }), 'odd address must error')\n"
+                             "st:writeId('AB12C')\n"
+                             "assert(st:readId() == 'AB12C', st:readId())\n"
+                             "local sw = pv.station{ no = 3, idSwap = true }\n"
+                             "sw:writeId('XY')\n"
+                             "SetInt32('D9600', GetInt16(3501))\n"
+                             "assert(sw:readId() == 'XY')\n", strErr), qPrintable(strErr));
+        QCOMPARE(fx.bank.getInt16(300), int16_t(1));      // 触发
+        QCOMPARE(fx.bank.getInt16(301), int16_t(86));     // 指令码
+        QCOMPARE(fx.bank.getInt16(302), int16_t(4));      // 参数 1
+        QCOMPARE(fx.bank.getInt16(305), int16_t(123));    // X 1.234 → 123
+        QCOMPARE(fx.bank.getInt16(306), int16_t(-456));   // Y
+        QCOMPARE(fx.bank.getInt16(307), int16_t(50));     // θ
+        QCOMPARE(fx.bank.getInt32(9600), int32_t('X' * 256 + 'Y'));  // 互换: 高字节是第 1 个字符
+    }
+
+    void allScriptsCompile()
+    {
+        // 20261209 ZJH 随附的所有脚本 (含 lib) 语法正确, 且不再引用已删除的旧握手库 handshake
+        const QString strDir = QString::fromUtf8(ALIGNSIM_SCRIPTS_DIR);
+        int nCount = 0;  // 检查过的脚本数
+        for (const QString& strSub : { QString(), QStringLiteral("/lib") }) {
+            const QDir dir(strDir + strSub);
+            for (const QString& strName : dir.entryList({ QStringLiteral("*.lua") }, QDir::Files)) {
+                QFile file(dir.filePath(strName));
+                QVERIFY(file.open(QIODevice::ReadOnly));
+                const QString strCode = QString::fromUtf8(file.readAll());
+                QString strErr;
+                QVERIFY2(LuaEngine::checkSyntax(strCode, strErr), qPrintable(strName + QStringLiteral(": ") + strErr));
+                QVERIFY2(!strCode.contains(QStringLiteral("require(\"handshake\")"))
+                             && !strCode.contains(QStringLiteral("require('handshake')")), qPrintable(strName));
+                ++nCount;
+            }
+        }
+        QVERIFY(nCount >= 15);  // 20261209 ZJH 至少检查到随附的标定 / 对位 / 拾取 / 枢视脚本 (现有 20 个)
     }
 
     void verifyIdealNoError()
@@ -245,7 +463,7 @@ private slots:
                              "SetFloat('D500', r.maxX) SetFloat('D502', r.maxT)\n", strErr, 20000), qPrintable(strErr));
         QVERIFY(fx.bank.getFloat(500) < 1e-3f);   // µm
         QVERIFY(fx.bank.getFloat(502) < 1e-6f);   // °
-        QCOMPARE(fx.bank.getFloat(316), 100.0f);  // 合格率寄存器
+        QCOMPARE(fx.bank.getFloat(9016), 100.0f);  // 合格率寄存器 (20261209 ZJH 移到模拟器自用区 D9016)
         const QStringList lstFiles = QDir(fx.logDir.path()).entryList({ QStringLiteral("验证_*.csv") }, QDir::Files);
         QCOMPARE(lstFiles.size(), 1);
         QFile file(fx.logDir.path() + QLatin1Char('/') + lstFiles.first());
@@ -326,6 +544,208 @@ private slots:
         QVERIFY(strErr.contains("invalid register address"));
         QVERIFY(!runSync(fx, "SelectStage('foo')", strErr));
         QVERIFY(LuaEngine::functionNames().contains("MovePoseAbsInt32"));
+    }
+
+    void setIntRejectsOverflow()
+    {
+        // 20261126 ZJH 回归: SetInt16 / SetInt32 原先对超范围的值静默截位 (70000 落成 4464), 现在必须报错且不写寄存器
+        Fixture fx;
+        QString strErr;
+        // 20261126 ZJH 边界值照常能写
+        QVERIFY2(runSync(fx, "SetInt16('D100', 32767) SetInt16('D101', -32768)\n"
+                             "SetInt32('D110', 2147483647) SetInt32('D112', -2147483648)\n", strErr), qPrintable(strErr));
+        QCOMPARE(fx.bank.getInt16(100), int16_t(32767));
+        QCOMPARE(fx.bank.getInt16(101), int16_t(-32768));
+        QCOMPARE(fx.bank.getInt32(110), int32_t(2147483647));
+        QCOMPARE(fx.bank.getInt32(112), int32_t(-2147483647 - 1));
+        // 20261126 ZJH 上溢 / 下溢: 每条都应报错 (用 pcall 接住, 一个脚本里跑完), 报错信息带上函数名和原值
+        fx.bank.setInt16(120, 7);
+        fx.bank.setInt32(130, 9);
+        QVERIFY2(runSync(fx, "local function bad(f, addr, v, key)\n"
+                             "    local ok, err = pcall(f, addr, v)\n"
+                             "    assert(not ok, 'no error for ' .. tostring(v))\n"
+                             "    assert(tostring(err):find(key, 1, true), tostring(err))\n"
+                             "    assert(tostring(err):find(tostring(v), 1, true), tostring(err))\n"
+                             "end\n"
+                             "bad(SetInt16, 'D120', 70000, 'SetInt16 value out of range')\n"
+                             "bad(SetInt16, 'D120', 32768, 'SetInt16 value out of range')\n"
+                             "bad(SetInt16, 'D120', -32769, 'SetInt16 value out of range')\n"
+                             "bad(SetInt16, 'D120', 65535, 'SetInt16 value out of range')\n"
+                             "bad(SetInt32, 'D130', 2147483648, 'SetInt32 value out of range')\n"
+                             "bad(SetInt32, 'D130', -2147483649, 'SetInt32 value out of range')\n"
+                             "bad(SetInt32, 'D130', 4294967295, 'SetInt32 value out of range')\n", strErr), qPrintable(strErr));
+        // 20261126 ZJH 报错的那些写入都没落到寄存器上
+        QCOMPARE(fx.bank.getInt16(120), int16_t(7));
+        QCOMPARE(fx.bank.getInt32(130), int32_t(9));
+        // 20261126 ZJH 不接 pcall 时脚本以失败结束, 错误信息传到 scriptFinished
+        QVERIFY(!runSync(fx, "SetInt16('D120', 70000)", strErr));
+        QVERIFY2(strErr.contains("SetInt16 value out of range"), qPrintable(strErr));
+    }
+
+    void guanweiHandshakeNormal()
+    {
+        // 20261126 ZJH 观微_握手 正常路径: 测试线程扮演观微 (写心跳、受理、回复), 开始前故意留下脏寄存器
+        Fixture fx;
+        RegisterBank& bank = fx.bank;
+        bank.setInt16(100, 1);       // 上一轮留下的触发
+        bank.setInt16(150, 1);       // 上一轮留下的迟到回复
+        bank.setInt32(106, 5555);    // 别的脚本留下的参数 2 (观微当腔体号, 超出 0~999)
+        bank.setInt16(108, 77);      // 别的脚本留下的序列号
+        bank.setInt16(117, 88);
+        bool bFinishedOk = false;
+        QString strFinishErr;
+        connect(&fx.engine, &LuaEngine::scriptFinished, &fx.engine,
+                [&](const QString&, bool b, const QString& e) { bFinishedOk = b; strFinishErr = e; }, Qt::DirectConnection);
+        const QString strCode = guanweiScript(fx, 3, 2000);
+        QVERIFY(!strCode.isEmpty());
+        QString strErr;
+        QVERIFY2(fx.engine.start(QStringLiteral("gw"), strCode, strErr), qPrintable(strErr));
+        // 20261126 ZJH 脚本开头应清掉 +0 / +50 / +8~+17 (此时假观微还没写心跳, 脚本停在等心跳)
+        QVERIFY(waitFor([&] { return bank.getInt16(100) == 0 && bank.getInt16(150) == 0
+                                  && bank.getInt16(108) == 0 && bank.getInt16(117) == 0; }));
+        int nParam2Bad = 0;  // 受理时看到参数 2 不是 0 的次数
+        int nAccepted = 0;   // 受理的指令条数
+        QElapsedTimer timer;
+        timer.start();
+        while (fx.engine.isRunning(QStringLiteral("gw")) && timer.elapsed() < 15000) {
+            bank.setInt16(149, static_cast<int16_t>(timer.elapsed() / 50 % 30000));  // 心跳计数在涨
+            bank.setInt16(148, 1);                                                  // 视觉状态: 运行
+            if (bank.getInt16(100) == 1) {  // 有指令: 按观微的顺序受理并回复
+                const int nCode = bank.getInt16(102);
+                const int nParam1 = bank.getInt32(104);
+                if (bank.getInt32(106) != 0) {
+                    ++nParam2Bad;
+                }
+                bank.setInt16(150, 0);  // 受理: 先清 +50
+                bank.setInt16(100, 0);  // 再清 +0
+                int nResult = -9;       // 不认识的指令
+                if (nCode == 1 || nCode == 6) {
+                    nResult = 1;
+                } else if (nCode == 5) {
+                    nResult = (nParam1 == 99999) ? -2 : 1;
+                } else if (nCode == 10) {
+                    nResult = (nParam1 == 0) ? -2 : 1;
+                }
+                bank.setInt32(156, nCode == 6 ? 1 : nParam1);  // 回复数据: 查品种回品种号, 检测回拍照号
+                bank.setInt16(152, static_cast<int16_t>(nCode));
+                bank.setInt16(154, static_cast<int16_t>(nResult));
+                bank.setInt16(150, 1);
+                ++nAccepted;
+            }
+            QThread::msleep(2);
+        }
+        QVERIFY(fx.engine.waitForDone(3000));
+        QVERIFY2(bFinishedOk, qPrintable(strFinishErr));
+        QCOMPARE(nAccepted, 6 + 3);  // 6 条别的指令 + 3 次检测
+        QCOMPARE(nParam2Bad, 0);     // 每条都把参数 2 写成 0
+        QCOMPARE(bank.getInt16(100), int16_t(0));
+        QCOMPARE(bank.getInt16(150), int16_t(0));  // 回复都被取走
+        QFile fileCsv(fx.logDir.path() + QStringLiteral("/gw.csv"));
+        QVERIFY(fileCsv.open(QIODevice::ReadOnly));
+        const QString strCsv = QString::fromUtf8(fileCsv.readAll());
+        QVERIFY2(strCsv.contains(QStringLiteral("检测 3 次，OK 3，NG 0，负数码 0，回复不对或超时 0，迟到回复 0")), qPrintable(strCsv));
+    }
+
+    void guanweiHandshakeNotAccepted()
+    {
+        // 20261126 ZJH 回归: 视觉有心跳但不受理 → 原先超时后 +0 留着 1、而且 50 条全部等满超时;
+        // 现在每条超时都收回触发, 连续 5 条没受理就提前结束
+        Fixture fx;
+        RegisterBank& bank = fx.bank;
+        bool bFinishedOk = false;
+        QString strFinishErr;
+        connect(&fx.engine, &LuaEngine::scriptFinished, &fx.engine,
+                [&](const QString&, bool b, const QString& e) { bFinishedOk = b; strFinishErr = e; }, Qt::DirectConnection);
+        const QString strCode = guanweiScript(fx, 50, 150);
+        QVERIFY(!strCode.isEmpty());
+        QString strErr;
+        QVERIFY2(fx.engine.start(QStringLiteral("gw"), strCode, strErr), qPrintable(strErr));
+        bool bSawTrigger = false;  // 是否看到过 +0 = 1 (脚本确实发过指令)
+        QElapsedTimer timer;
+        timer.start();
+        while (fx.engine.isRunning(QStringLiteral("gw")) && timer.elapsed() < 15000) {
+            bank.setInt16(149, static_cast<int16_t>(timer.elapsed() / 50 % 30000));  // 只写心跳, 不受理
+            bSawTrigger = bSawTrigger || bank.getInt16(100) == 1;
+            QThread::msleep(2);
+        }
+        QVERIFY(fx.engine.waitForDone(3000));
+        QVERIFY2(bFinishedOk, qPrintable(strFinishErr));
+        QVERIFY(bSawTrigger);
+        QCOMPARE(bank.getInt16(100), int16_t(0));  // 触发已收回, 观微重连后不会执行没人等的指令
+        QFile fileCsv(fx.logDir.path() + QStringLiteral("/gw.csv"));
+        QVERIFY(fileCsv.open(QIODevice::ReadOnly));
+        const QString strCsv = QString::fromUtf8(fileCsv.readAll());
+        QVERIFY2(strCsv.contains(QStringLiteral("提前结束")), qPrintable(strCsv));
+        // 20261126 ZJH 只发了 5 条就放弃 (没有把 6 + 50 条都等满): CSV 里数据行 (不以 # 开头, 去掉表头) 正好 5 行
+        int nRows = 0;  // 数据行数
+        const QStringList lstLines = strCsv.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+        for (const QString& strLine : lstLines) {
+            if (!strLine.startsWith(QLatin1Char('#'))) {
+                ++nRows;
+            }
+        }
+        QCOMPARE(nRows, 1 + 5);  // 表头 + 5 条
+    }
+
+    void guanweiHandshakeNoHeartbeat()
+    {
+        // 20261126 ZJH 回归: 心跳一直不动 → 原先等满后照样往下发指令; 现在记日志后直接结束, 一条指令都不发
+        Fixture fx;
+        RegisterBank& bank = fx.bank;
+        bool bFinishedOk = false;
+        QString strFinishErr;
+        connect(&fx.engine, &LuaEngine::scriptFinished, &fx.engine,
+                [&](const QString&, bool b, const QString& e) { bFinishedOk = b; strFinishErr = e; }, Qt::DirectConnection);
+        const QString strCode = guanweiScript(fx, 50, 150, 0.3);  // 等心跳只等 0.3 秒
+        QVERIFY(!strCode.isEmpty());
+        QString strErr;
+        QVERIFY2(fx.engine.start(QStringLiteral("gw"), strCode, strErr), qPrintable(strErr));
+        bool bSawTrigger = false;  // 是否看到过 +0 = 1
+        QElapsedTimer timer;
+        timer.start();
+        while (fx.engine.isRunning(QStringLiteral("gw")) && timer.elapsed() < 5000) {
+            bSawTrigger = bSawTrigger || bank.getInt16(100) == 1;
+            QThread::msleep(2);
+        }
+        QVERIFY(fx.engine.waitForDone(3000));
+        QVERIFY2(bFinishedOk, qPrintable(strFinishErr));
+        QVERIFY(!bSawTrigger);                // 没发过指令
+        QVERIFY(timer.elapsed() < 3000);      // 没有去等后面每条的超时
+        QFile fileCsv(fx.logDir.path() + QStringLiteral("/gw.csv"));
+        QVERIFY(fileCsv.open(QIODevice::ReadOnly));
+        QVERIFY(QString::fromUtf8(fileCsv.readAll()).contains(QStringLiteral("心跳")));
+    }
+
+    void doubleWordAddrLimit()
+    {
+        // 20261126 ZJH 回归: 双字 / 浮点接口原先放行地址 65535 (RegisterBank 读回 0、写被忽略), 现在要求 ≤ 65534
+        Fixture fx;
+        QString strErr;
+        // 20261126 ZJH 65534 是双字能用的最后一个地址; 单字接口 65535 仍然可用
+        QVERIFY2(runSync(fx, "SetInt32('D65534', 123456)\n"
+                             "assert(GetInt32(65534) == 123456)\n"
+                             "SetFloat(65534, 1.5)\n"
+                             "assert(GetFloat('D65534') == 1.5)\n"
+                             "SetInt16('D65535', 5)\n"
+                             "assert(GetInt16(65535) == 5)\n", strErr), qPrintable(strErr));
+        // 20261126 ZJH 65535 的双字 / 浮点读写、以及三地址的平台接口: 一律报错 (用 pcall 接住, 一个脚本里跑完)
+        QVERIFY2(runSync(fx, "local function bad(name, f, ...)\n"
+                             "    local ok, err = pcall(f, ...)\n"
+                             "    assert(not ok, 'no error for ' .. name)\n"
+                             "    assert(tostring(err):find('out of range for 32-bit access', 1, true), name .. ': ' .. tostring(err))\n"
+                             "end\n"
+                             "bad('SetInt32 str', SetInt32, 'D65535', 1)\n"
+                             "bad('SetInt32 int', SetInt32, 65535, 1)\n"
+                             "bad('GetInt32', GetInt32, 'D65535')\n"
+                             "bad('SetFloat', SetFloat, 'DM65535', 1.0)\n"
+                             "bad('GetFloat', GetFloat, 65535)\n"
+                             "bad('WriteCurrentPosInt32', WriteCurrentPosInt32, 'D10', 'D12', 'D65535')\n"
+                             "bad('WritePoseFloat', WritePoseFloat, 'D65535', 'D12', 'D14')\n"
+                             "bad('MoveAbsInt32', MoveAbsInt32, 'D65535', 'D12', 'D14')\n"
+                             "bad('MovePoseAbsFloat', MovePoseAbsFloat, 'D10', 'D65535', 'D14')\n", strErr), qPrintable(strErr));
+        // 20261126 ZJH 不接 pcall 时脚本以失败结束
+        QVERIFY(!runSync(fx, "SetInt32('D65535', 1)", strErr));
+        QVERIFY2(strErr.contains("out of range for 32-bit access"), qPrintable(strErr));
     }
 };
 

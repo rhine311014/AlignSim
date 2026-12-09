@@ -27,7 +27,12 @@ enum class MarkShape {
     LCorner = 2,      // L 形角
     Rect = 3,         // 实心矩形
     CrossCircle = 4,  // 圆环 + 十字
+    // 20261105 ZJH 空心图形 (只能往后追加, 数值写进配置): 目标用空心大框、对象用实心小块, 对齐后小块落在框里互不遮挡 (框套块)
+    HollowRect = 5,   // 空心方框
+    Ring = 6,         // 圆环
 };
+// 20261105 ZJH 图形总数 (配置读入、下拉框夹取的上界都按它, 别再写死 4)
+inline constexpr int kMarkShapeCount = 7;
 
 // 20261024 ZJH 相机视窗
 struct AlignCamera {
@@ -59,7 +64,14 @@ struct MarkStyle {
     MarkShape eObjectShape = MarkShape::LCorner; // 对象 Mark 图形 (与目标不同, 方便视觉区分)
     double dSize = 4.0;                          // Mark 外形尺寸 (mm)
     double dLineWidth = 0.4;                     // 线宽 (mm)
+    // 20261105 ZJH 目标 / 对象各自的尺寸 (mm, ≤0 跟全局 dSize): 框套块要目标大、对象小, 一个全局尺寸做不到
+    double dTargetSize = 0.0;                    // 目标 Mark 尺寸
+    double dObjectSize = 0.0;                    // 对象 Mark 尺寸
 };
+
+// 20261105 ZJH 一对 Mark 里目标 (bTarget=true) / 对象实际画多大:
+// 该对单独尺寸 (MarkPair::dSize) > 0 用它 (Mark 表「尺寸」列, 目标对象同大); 否则目标 / 对象各自尺寸 > 0 用它; 否则全局尺寸
+double markDrawSize(const MarkPair& mark, const MarkStyle& style, bool bTarget);
 
 // 20261025 ZJH 对位显示配置 (放在场景里而不是界面里: 标定记录需要按同一比例计算 Mark 的屏幕像素位置)
 struct AlignDisplay {

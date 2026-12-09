@@ -4,13 +4,13 @@
 --   重复性 (kind="repeat")  : 每轮同一个来料偏差 offset
 --   精度   (kind="accuracy"): 每轮在 ±range 内随机来料偏差
 -- 对位方式:
---   useVision = true : 走 FAAC 握手 (handshake.lua), 由视觉软件拍照计算补偿
+--   useVision = true : 走枢视对位握手 (pivot.lua, 协议 v0.2), 由视觉软件拍照计算补偿; 工位设置见 opt.station
 --   useVision = false: 理想视觉 —— 按真值测量 Mark, 用指定旋转中心计算补偿, 迭代到收敛
 --       idealRotCenter = "actual"  : 视觉标定完美 (知道实际旋转中心), 残差只剩重复性/间隙等不可标定误差
 --       idealRotCenter = "nominal" : 视觉只知道标称旋转中心, 用来观察旋转中心标定误差的影响
--- 报告: logs/验证_<时间>_<name>.csv, 明细行 + 统计汇总行; 汇总同时打印日志并写寄存器 (D310 起, Float)
+-- 报告: logs/验证_<时间>_<name>.csv, 明细行 + 统计汇总行; 汇总同时打印日志并写寄存器 (D9010 起, Float, 模拟器自用区, 不占工位地址块)
 
-local hs = require("handshake")
+local pv = require("pivot")
 local M = {}
 
 -- 20261025 ZJH 理想视觉对位: 返回移动次数
@@ -88,8 +88,12 @@ function M.run(opt)
 
         local nMoves = 0
         if opt.useVision then
-            local ok, n, msg = hs.run{ cmd = opt.visionCmd or 33, stage = "align", mode = opt.visionMode or "axes",
-                                       timeoutMs = opt.timeoutMs or 30000, regs = opt.regs }
+            -- 20261209 ZJH 枢视对位: opt.station 为 pv.station 的参数表 (默认工位 1, 位姿模式)
+            local stationOpt = opt.station or {}
+            stationOpt.stage = "align"
+            stationOpt.mode = stationOpt.mode or opt.visionMode or "pose"
+            local st = pv.station(stationOpt)
+            local ok, n, msg = st:run{ cmd = opt.visionCmd or pv.CMD.FAAC, timeoutMs = opt.timeoutMs or 30000 }
             nMoves = n
             if not ok then
                 Log(string.format("第 %d 轮视觉对位失败: %s, 测试中止", i, msg))
@@ -135,12 +139,13 @@ function M.run(opt)
     Log(string.format("  Δθ  平均 %.5f  3σ %.5f  最大 %.5f °", mt, 3 * st, at))
     Log(string.format("  合格率 %.1f%% (%d/%d)  报告 %s", passRate, nPass, n, path))
 
-    -- 20261025 ZJH 汇总写寄存器 (Float): D310 3σX(µm) D312 3σY(µm) D314 3σθ(°) D316 合格率(%) D318 有效轮数
-    SetFloat("D310", 3 * sx)
-    SetFloat("D312", 3 * sy)
-    SetFloat("D314", 3 * st)
-    SetFloat("D316", passRate)
-    SetFloat("D318", n)
+    -- 20261025 ZJH 汇总写寄存器 (Float): D9010 3σX(µm) D9012 3σY(µm) D9014 3σθ(°) D9016 合格率(%) D9018 有效轮数
+    -- 20261209 ZJH 由 D310 起移到 D9010 起: 枢视每工位独立地址块, D300 是工位 3 的握手区
+    SetFloat("D9010", 3 * sx)
+    SetFloat("D9012", 3 * sy)
+    SetFloat("D9014", 3 * st)
+    SetFloat("D9016", passRate)
+    SetFloat("D9018", n)
     return { n = n, passRate = passRate, sigmaX = sx, sigmaY = sy, sigmaT = st, maxX = ax, maxY = ay, maxT = at, path = path }
 end
 

@@ -176,12 +176,17 @@ PickPage::PickPage(PickScene* pScene, QWidget* pParent)
     pBtnPick->setProperty("primary", true);
     auto* pBtnPlace = new QPushButton(QStringLiteral("全部放下"), pGrpManual);
     auto* pBtnHome = new QPushButton(QStringLiteral("回零"), pGrpManual);
+    auto* pBtnAutoPick = new QPushButton(QStringLiteral("⚡ 自动连续拾取"), pGrpManual);
+    pBtnAutoPick->setCheckable(true);
+    pBtnAutoPick->setProperty("primary", true);
+    pBtnAutoPick->setToolTip(QStringLiteral("一键启动自动连续拾取演练: 自动对准正面待拾取产品 -> 吸取(支持单爪/双爪) -> 放料 -> 传送带步进补充"));
     pManualLayout->addWidget(m_pComboActiveNozzle);
     pManualLayout->addWidget(pBtnMoveTo);
     pManualLayout->addWidget(pBtnFlipSel);
     pManualLayout->addWidget(pBtnPick);
     pManualLayout->addWidget(pBtnPlace);
     pManualLayout->addWidget(pBtnHome);
+    pManualLayout->addWidget(pBtnAutoPick);
     pRightLayout->addWidget(pGrpManual);
 
     // 3. 分页配置区 (Tab 1: 产品实时表; Tab 2: 视野/产品/双爪配置; Tab 3: 手眼标定与光学)
@@ -297,7 +302,8 @@ PickPage::PickPage(PickScene* pScene, QWidget* pParent)
     auto* pMarkRow = new QHBoxLayout();
     m_pComboCalibShape = new QComboBox(pGrpCalibMark);
     m_pComboCalibShape->addItems({ QStringLiteral("十字"), QStringLiteral("实心圆"), QStringLiteral("L 角"),
-                                   QStringLiteral("实心方块"), QStringLiteral("圆环十字") });
+                                   QStringLiteral("实心方块"), QStringLiteral("圆环十字"),
+                                   QStringLiteral("空心方框"), QStringLiteral("圆环") });  // 20261105 ZJH 与 MarkShape 同序, 追加两种空心图形
     m_pSpinCalibSize = makeSpin(0.1, 1000, 2, pGrpCalibMark);
     m_pSpinCalibSize->setSingleStep(1.0);
     m_pSpinCalibSize->setSuffix(QStringLiteral(" mm"));
@@ -418,6 +424,17 @@ PickPage::PickPage(PickScene* pScene, QWidget* pParent)
     connect(pBtnPick, &QPushButton::clicked, this, &PickPage::onPick);
     connect(pBtnPlace, &QPushButton::clicked, this, &PickPage::onPlace);
     connect(pBtnHome, &QPushButton::clicked, m_pScene->head(), &Stage::home);
+    m_pAutoPickTimer = new QTimer(this);
+    m_pAutoPickTimer->setInterval(380);
+    connect(m_pAutoPickTimer, &QTimer::timeout, this, &PickPage::onStepAutoPick);
+    connect(pBtnAutoPick, &QPushButton::toggled, this, [this, pBtnAutoPick](bool bOn) {
+        pBtnAutoPick->setText(bOn ? QStringLiteral("⏹ 停止连续拾取") : QStringLiteral("⚡ 自动连续拾取"));
+        if (bOn) {
+            m_pAutoPickTimer->start();
+        } else {
+            m_pAutoPickTimer->stop();
+        }
+    });
     connect(pBtnPop, &QPushButton::clicked, this, &PickPage::onPopout);
     connect(pBtnSaveSnap, &QPushButton::clicked, this, [this] {
         if (!m_lstViews.isEmpty() && m_lstViews.first()) {
@@ -640,6 +657,48 @@ void PickPage::onPlace()
     if (m_pScene->config().bDualGripper) {
         m_pComboActiveNozzle->setCurrentIndex(0);
     }
+}
+
+void PickPage::onStepAutoPick()
+{
+    const PickSceneConfig cfg = m_pScene->config();
+    const bool bHold1 = m_pScene->isHolding(1);
+    const bool bHold2 = cfg.bDualGripper && m_pScene->isHolding(2);
+    const std::vector<Product> vecProd = m_pScene->products();
+
+    // 20261106 ZJH 查找第一个未拾取且正面向上的产品
+    int nTargetIdx = -1;
+    for (int i = 0; i < static_cast<int>(vecProd.size()); ++i) {
+        if (!vecProd[i].bPicked && !vecProd[i].bFlipped) {
+            nTargetIdx = i;
+            break;
+        }
+    }
+
+    // 若吸嘴已吸满 (单爪吸了1个 或 双爪吸了2个 或 已无剩余正面产品但手上有货), 则移到下料区放下
+    if ((bHold1 && (!cfg.bDualGripper || bHold2)) || ((bHold1 || bHold2) && nTargetIdx < 0)) {
+        m_pScene->head()->movePoseAbs(Pose{ cfg.dFieldW * 0.35, -cfg.dFieldH * 0.35, 0.0 });
+        m_pScene->place(0);
+        if (cfg.bDualGripper) {
+            m_pComboActiveNozzle->setCurrentIndex(0);
+        }
+        return;
+    }
+
+    // 若视野内已无正面待拾取产品, 自动触发传送带步进补充新料
+    if (nTargetIdx < 0) {
+        m_pScene->stepConveyor(cfg.dFieldW * 0.32);
+        return;
+    }
+
+    // 选用当前空闲吸嘴对准并吸取目标正面产品
+    const int nNozzle = (!bHold1) ? 1 : 2;
+    if (cfg.bDualGripper) {
+        m_pComboActiveNozzle->setCurrentIndex(nNozzle - 1);
+    }
+    const Pose poseCmd = m_pScene->headPoseForNozzleTarget(nNozzle, vecProd[nTargetIdx].pose);
+    m_pScene->head()->movePoseAbs(poseCmd);
+    m_pScene->pick(nNozzle);
 }
 
 void PickPage::onPopout()

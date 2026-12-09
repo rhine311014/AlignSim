@@ -31,6 +31,8 @@ private slots:
     void onRegistersChanged(int nAddr, int nCount);  // 寄存器被写 → 若在可视范围内标记刷新
     void refresh();                                  // 重新读取并显示
     void onItemChanged(QTableWidgetItem* pItem);     // 用户编辑单元格
+    void onExportSnapshot();                         // 20261106 ZJH 导出非零寄存器与备注快照 JSON
+    void onImportSnapshot();                         // 20261106 ZJH 导入寄存器与备注快照 JSON
 
 private:
     QString descriptionFor(int nAddr) const;         // 20261026 ZJH 取某地址的协议说明 (用户自定义优先)
@@ -42,6 +44,7 @@ private:
     QTableWidget* m_pTable = nullptr;    // 表格
     QTimer* m_pRefreshTimer = nullptr;   // 节流定时器
     QHash<int, QString> m_hashCustomDesc;// 20261026 ZJH 用户自定义协议说明备注 (地址 → 备注文本)
+    QHash<int, qint64> m_hashChangedTick;// 20261106 ZJH 最近被改写的寄存器时间戳 (地址 → ms, 2秒内高亮显示)
     bool m_bUpdating = false;            // 程序填表中, 忽略 itemChanged
     bool m_bDirty = false;               // 20261026 ZJH 不可见期间寄存器有变化, 待显示时刷新
 };

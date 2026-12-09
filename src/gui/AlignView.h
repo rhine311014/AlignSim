@@ -46,22 +46,36 @@ public:
 
     QSize sizeHint() const override { return QSize(480, 360); }
 
+signals:
+    void interactiveOffsetChanged();  // 20261106 ZJH 画布上直接拖拽/滚轮微调对象来料偏差时通知面板刷新
+
 protected:
     void paintEvent(QPaintEvent* pEvent) override;
-    void wheelEvent(QWheelEvent* pEvent) override;          // 20261026 ZJH 滚轮缩放 (非固定比例时)
-    void mousePressEvent(QMouseEvent* pEvent) override;     // 20261026 ZJH 鼠标拖拽平移视图 / 双击复位
+    void wheelEvent(QWheelEvent* pEvent) override;          // 20261026 ZJH 滚轮缩放 / Ctrl+滚轮微调来料角度
+    void mousePressEvent(QMouseEvent* pEvent) override;     // 20261106 ZJH 左键拖拽对象Mark调偏差或平移 / 右键拖拽两点测距标尺
     void mouseMoveEvent(QMouseEvent* pEvent) override;
     void mouseReleaseEvent(QMouseEvent* pEvent) override;
     void mouseDoubleClickEvent(QMouseEvent* pEvent) override;
+    void leaveEvent(QEvent* pEvent) override;
 
 private:
     QRectF worldRect() const;  // 当前模式要显示的世界区域
+    WorldViewMapper currentMapper() const;
 
     AlignScene* m_pScene = nullptr;  // 场景 (不持有)
     int m_nCameraIndex = -1;         // -1 全局, ≥0 相机 (Y 轴方向/固定比例取自场景显示配置)
     double m_dZoom = 1.0;            // 20261026 ZJH 交互缩放倍率 (>1 放大)
     QPointF m_ptPanWorld;            // 20261026 ZJH 交互平移偏移 (世界 mm)
     bool m_bPanning = false;         // 是否正在拖拽平移
+    bool m_bDraggingObj = false;     // 20261106 ZJH 是否正在拖拽对象 Mark 调整来料偏差
+    QPointF m_ptDragStartWorld;      // 拖拽起点世界坐标
+    QPointF m_ptDragStartOffset;     // 拖拽起点时的来料偏差 (dX, dY)
+    bool m_bMeasuring = false;       // 20261106 ZJH 是否正在右键拖拽测量两点距离/角度
+    QPointF m_ptRulerStartWorld;     // 标尺起点 (世界 mm)
+    QPointF m_ptRulerEndWorld;       // 标尺终点 (世界 mm)
+    bool m_bHasHover = false;        // 鼠标是否在视图内
+    QPointF m_ptHoverScreen;         // 鼠标当前屏幕坐标 (px)
+    QPointF m_ptHoverWorld;          // 鼠标当前世界坐标 (mm)
     QPointF m_ptLastMouse;           // 上一次鼠标屏幕位置
 };
 

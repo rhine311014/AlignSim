@@ -105,6 +105,7 @@ PickView::PickView(PickScene* pScene, QWidget* pParent)
     , m_pScene(pScene)
 {
     setMinimumSize(240, 160);
+    setMouseTracking(true);  // 20261106 ZJH 实时追踪鼠标坐标
     // 20261024 ZJH 场景变化 (含拾取头运动, PickScene 已转发 Stage::changed) → 排队重绘
     connect(m_pScene, &PickScene::changed, this, qOverload<>(&QWidget::update), Qt::QueuedConnection);
 }
@@ -280,11 +281,39 @@ void PickView::paintEvent(QPaintEvent*)
     }
 
     painter.setClipping(false);
-    // 20261024 ZJH 右下角状态
-    if (m_bShowLabels) {
+
+    // 20261106 ZJH Ctrl+左键拖拽两点测距与测角标尺 (仅在非固定比例的人眼观察模式下绘制)
+    if (m_bMeasuring && m_bShowLabels && !disp.bFixedScale) {
+        const QPointF ptA = mapper.toScreen(m_ptRulerStartWorld);
+        const QPointF ptB = mapper.toScreen(m_ptRulerEndWorld);
+        const double dDx = m_ptRulerEndWorld.x() - m_ptRulerStartWorld.x();
+        const double dDy = m_ptRulerEndWorld.y() - m_ptRulerStartWorld.y();
+        const double dLen = std::hypot(dDx, dDy);
+        const double dAng = std::atan2(dDy, dDx) * 180.0 / 3.14159265358979323846;
+        painter.save();
+        painter.setPen(QPen(QColor(14, 165, 233), 2.0, Qt::DashLine));
+        painter.drawLine(ptA, ptB);
+        painter.setPen(QPen(QColor(2, 132, 199), 2.0));
+        painter.setBrush(Qt::white);
+        painter.drawEllipse(ptA, 4.0, 4.0);
+        painter.drawEllipse(ptB, 4.0, 4.0);
+        const QString strRuler = QStringLiteral("测距 L=%1 mm (ΔX=%2, ΔY=%3, ∠=%4°)")
+                                     .arg(dLen, 0, 'f', 2).arg(dDx, 0, 'f', 2).arg(dDy, 0, 'f', 2).arg(dAng, 0, 'f', 1);
+        const QPointF ptMid = (ptA + ptB) * 0.5 + QPointF(0, -14);
+        painter.setPen(QColor(15, 23, 42));
+        painter.drawText(QRectF(ptMid - QPointF(150, 12), QSizeF(300, 24)), Qt::AlignCenter, strRuler);
+        painter.restore();
+    }
+
+    // 20261024 ZJH 底部状态与实时鼠标世界坐标
+    if (m_bShowLabels && !disp.bFixedScale) {
         painter.setPen(Qt::lightGray);
+        if (m_bHasHover) {
+            painter.drawText(rect().adjusted(8, 4, -8, -4), Qt::AlignLeft | Qt::AlignBottom,
+                             QStringLiteral("鼠标: (%1, %2) mm  (Ctrl+左键拖拽测距)").arg(m_ptHoverWorld.x(), 0, 'f', 2).arg(m_ptHoverWorld.y(), 0, 'f', 2));
+        }
         painter.drawText(rect().adjusted(6, 4, -6, -4), Qt::AlignRight | Qt::AlignBottom,
-                         QStringLiteral("视野 %1×%2 mm  比例 %3 px/mm  (左键拖拽产品/双击翻正反/右键移吸嘴)")
+                         QStringLiteral("视野 %1×%2 mm  比例 %3 px/mm  (左键拖产品/滚轮转角/双击翻正反/右键移吸嘴)")
                              .arg(cfg.dFieldW).arg(cfg.dFieldH).arg(mapper.scale(), 0, 'f', 3));
     }
 }
@@ -318,6 +347,13 @@ void PickView::mousePressEvent(QMouseEvent* pEvent)
         mapper.setup(QRectF(0, 0, cfg.dFieldW + dExtraRight, cfg.dFieldH), rect(), disp.bYDown);
     }
     const QPointF ptWorld = mapper.toWorld(pEvent->position());
+    if (pEvent->button() == Qt::LeftButton && (pEvent->modifiers() & Qt::ControlModifier) && !disp.bFixedScale) {
+        m_bMeasuring = true;
+        m_ptRulerStartWorld = ptWorld;
+        m_ptRulerEndWorld = ptWorld;
+        update();
+        return;
+    }
     if (pEvent->button() == Qt::LeftButton) {
         const int nIdx = hitTestProduct(ptWorld);
         if (nIdx >= 0) {
@@ -339,9 +375,6 @@ void PickView::mousePressEvent(QMouseEvent* pEvent)
 
 void PickView::mouseMoveEvent(QMouseEvent* pEvent)
 {
-    if (m_nDragIndex < 0) {
-        return;
-    }
     const PickSceneConfig cfg = m_pScene->config();
     const PickDisplay disp = m_pScene->display();
     WorldViewMapper mapper;
@@ -351,7 +384,20 @@ void PickView::mouseMoveEvent(QMouseEvent* pEvent)
         const double dExtraRight = m_bShowLabels ? 185.0 : 0.0;
         mapper.setup(QRectF(0, 0, cfg.dFieldW + dExtraRight, cfg.dFieldH), rect(), disp.bYDown);
     }
-    const QPointF ptWorld = mapper.toWorld(pEvent->position()) + m_ptDragOffset;
+    m_bHasHover = true;
+    m_ptHoverWorld = mapper.toWorld(pEvent->position());
+    if (m_bMeasuring) {
+        m_ptRulerEndWorld = m_ptHoverWorld;
+        update();
+        return;
+    }
+    if (m_nDragIndex < 0) {
+        if (m_bShowLabels && !disp.bFixedScale) {
+            update();
+        }
+        return;
+    }
+    const QPointF ptWorld = m_ptHoverWorld + m_ptDragOffset;
     const std::vector<Product> vecProd = m_pScene->products();
     if (m_nDragIndex < static_cast<int>(vecProd.size())) {
         m_pScene->setProductPose(m_nDragIndex, Pose{ ptWorld.x(), ptWorld.y(), vecProd[m_nDragIndex].pose.dThetaDeg });
@@ -361,6 +407,17 @@ void PickView::mouseMoveEvent(QMouseEvent* pEvent)
 void PickView::mouseReleaseEvent(QMouseEvent*)
 {
     m_nDragIndex = -1;
+    if (m_bMeasuring) {
+        m_bMeasuring = false;
+        update();
+    }
+}
+
+void PickView::leaveEvent(QEvent* pEvent)
+{
+    m_bHasHover = false;
+    update();
+    QWidget::leaveEvent(pEvent);
 }
 
 void PickView::mouseDoubleClickEvent(QMouseEvent* pEvent)
