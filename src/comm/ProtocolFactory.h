@@ -14,6 +14,7 @@ enum class ProtocolType {
     KeyenceMcBinary = 3,  // 基恩士 KV 走 MC 兼容 (二进制), 报文与 McBinary 相同
     KeyenceMcAscii = 4,   // 基恩士 KV 走 MC 兼容 (ASCII), 报文与 McAscii 相同
     ModbusTcp = 5,        // 20261026 ZJH 标准 Modbus TCP (FC 03/04/06/10)
+    MelsecBoardSim = 6,   // 20261209 ZJH 仿真三菱板卡 (CC-Link IE + MDFUNC), 配枢视「三菱板卡 · 模拟器仿真」; 只能服务端
 };
 
 namespace ProtocolFactory {

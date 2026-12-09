@@ -32,6 +32,11 @@
 --   beatMs     心跳超时 (默认 3000; 0 = 不查心跳)
 --   timeoutMs  等回复超时 (默认 30000)
 --   pollMs     轮询间隔 (默认 10)
+--   out        视觉发送区偏移 (默认 0; 枢视用三菱板卡 W 时填与枢视相同的值, 如 0x200): 视觉写的项 (握手 8~15 项、结果区、读码写回的 ID) 在 地址 + out
+--   twoStep    两步握手 (默认 false; 板卡 W 时 true): PLC 读完只清触发, 等视觉把回复触发清回 0 再发下一条
+--
+-- 板卡 W 方式 (W 每字只能一个站写) 的用法: 模拟器通信选「三菱板卡仿真」, 地址按十六进制写, 例:
+--   local st = pv.station{ no = 1, hs = 0x100, res = 0x120, idAddr = 0x180, out = 0x200, twoStep = true }
 
 local M = {}
 
@@ -102,8 +107,10 @@ function M.station(opt)
     st.beatMs    = opt.beatMs or 3000
     st.timeoutMs = opt.timeoutMs or 30000
     st.pollMs    = opt.pollMs or 10
+    st.out       = opt.out or 0           -- 20261209 ZJH 视觉发送区偏移 (板卡 W)
+    st.twoStep   = opt.twoStep or false   -- 20261209 ZJH 两步握手 (板卡 W)
     -- 20261209 ZJH 双字首地址必须偶数 (与枢视自检一致), 写错了当场报错, 不带病联调
-    if st.double and (st.hs % 2 ~= 0 or st.res % 2 ~= 0) then
+    if st.double and (st.hs % 2 ~= 0 or st.res % 2 ~= 0 or st.out % 2 ~= 0) then
         error(string.format("工位%d 双字模式首地址必须是偶数 (握手 D%d, 结果 D%d)", st.no, st.hs, st.res))
     end
     return st
@@ -116,14 +123,16 @@ function Station:itemWords()
     return self.double and 2 or 1
 end
 
--- 20261209 ZJH 握手区第 k 项地址
+-- 20261209 ZJH 握手区第 k 项地址 (第 8 项起是视觉写的, 加发送区偏移)
 function Station:hsAddr(k)
-    return self.hs + k * self:itemWords()
+    local nAddr = self.hs + k * self:itemWords()
+    if k >= HS.RUN then nAddr = nAddr + self.out end
+    return nAddr
 end
 
--- 20261209 ZJH 结果区第 k 项地址
+-- 20261209 ZJH 结果区第 k 项地址 (视觉写, 加发送区偏移)
 function Station:resAddr(k)
-    return self.res + k * self:itemWords()
+    return self.res + k * self:itemWords() + self.out
 end
 
 -- 20261209 ZJH 读一项 (按字长)
@@ -289,8 +298,24 @@ function Station:collect()
         ans.data[k] = self:getItem(self:resAddr(nDataItem + k)) / 10 ^ self.decData
     end
     self:setHs(HS.TRIG, 0)
-    self:setHs(HS.ANS, 0)
+    -- 20261209 ZJH 两步握手: 回复触发是视觉的字, 由视觉见触发回 0 后清; 普通握手 PLC 同一扫描清
+    if not self.twoStep then
+        self:setHs(HS.ANS, 0)
+    end
     return ans
+end
+
+-- 20261209 ZJH 两步握手: 等视觉把回复触发清回 0 (上一条收完才能发下一条); 返回 ok, msg
+function Station:waitAnsCleared(nTimeoutMs)
+    local t0 = TickMs()
+    while IsLoopValid() do
+        if self:getHs(HS.ANS) == 0 then return true end
+        if TickMs() - t0 >= nTimeoutMs then
+            return false, string.format("工位%d 视觉 %d ms 没清回复触发 (两步握手, 查视觉是否用了板卡 W)", self.no, nTimeoutMs)
+        end
+        sleep(self.pollMs)
+    end
+    return false, "脚本被停止"
 end
 
 -- 20261209 ZJH 等回复; 返回 ans 表或 nil, msg (超时 / 心跳停 / 被停止)
@@ -318,7 +343,13 @@ end
 function Station:request(nCmd, opt)
     opt = opt or {}
     self:setHs(HS.TRIG, 0)
-    self:setHs(HS.ANS, 0)  -- 清上一轮残留的回复触发 (否则视觉不接新单)
+    if self.twoStep then
+        -- 20261209 ZJH 两步握手: 等视觉清回复触发 (视觉见触发 0 才清)
+        local bOk, strMsg = self:waitAnsCleared(opt.timeoutMs or self.timeoutMs)
+        if not bOk then return nil, strMsg end
+    else
+        self:setHs(HS.ANS, 0)  -- 清上一轮残留的回复触发 (否则视觉不接新单)
+    end
     self:send(nCmd, opt)
     local ans, msg = self:wait(opt.timeoutMs)
     if not ans then
@@ -441,12 +472,13 @@ end
 
 -- 20261209 ZJH 读产品 ID (视觉 → PLC)
 function Station:readId()
-    local nChars = GetInt16(self.idAddr)
+    local nBase = self.idAddr + self.out  -- 20261209 ZJH 视觉写回的 ID 在发送区 (板卡 W 时加偏移)
+    local nChars = GetInt16(nBase)
     local nMaxChars = (self.idWords - 1) * 2
     if nChars < 0 or nChars > nMaxChars then nChars = nMaxChars end
     local bytes = {}
     for w = 1, self.idWords - 1 do
-        local nWord = GetInt16(self.idAddr + w) & 0xFFFF
+        local nWord = GetInt16(nBase + w) & 0xFFFF
         local lo, hi = nWord & 0xFF, (nWord >> 8) & 0xFF
         if self.idSwap then lo, hi = hi, lo end
         bytes[#bytes + 1] = lo

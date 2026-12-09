@@ -1,6 +1,7 @@
 // 20261024 ZJH 协议工厂实现
 #include "comm/ProtocolFactory.h"
 
+#include "comm/BoardSimProtocol.h"
 #include "comm/KeyenceLinkProtocol.h"
 #include "comm/McAsciiProtocol.h"
 #include "comm/McBinaryProtocol.h"
@@ -22,6 +23,8 @@ std::unique_ptr<IPlcProtocol> create(ProtocolType eType)
         return std::make_unique<McAsciiProtocol>(QStringLiteral("基恩士 KV-MC ASCII"));
     case ProtocolType::ModbusTcp:
         return std::make_unique<ModbusTcpProtocol>();
+    case ProtocolType::MelsecBoardSim:
+        return std::make_unique<BoardSimProtocol>();  // 20261209 ZJH 仿真板卡
     case ProtocolType::McBinary:
     default:
         return std::make_unique<McBinaryProtocol>();  // 默认与未知类型都用 MC 二进制
@@ -33,7 +36,8 @@ QStringList displayNames()
     // 20261024 ZJH 顺序必须与 ProtocolType 数值一致 (下拉框索引 = 枚举值)
     return { QStringLiteral("三菱 MC 3E 二进制"), QStringLiteral("三菱 MC 3E ASCII"),
              QStringLiteral("基恩士上位链路"), QStringLiteral("基恩士 KV-MC 二进制"),
-             QStringLiteral("基恩士 KV-MC ASCII"), QStringLiteral("Modbus TCP") };
+             QStringLiteral("基恩士 KV-MC ASCII"), QStringLiteral("Modbus TCP"),
+             QStringLiteral("三菱板卡仿真 (CC-Link IE, 配枢视)") };
 }
 
 int defaultPort(ProtocolType eType)
@@ -44,6 +48,10 @@ int defaultPort(ProtocolType eType)
     }
     if (eType == ProtocolType::ModbusTcp) {
         return 502;
+    }
+    // 20261209 ZJH 仿真板卡: 枢视默认连 127.0.0.1:6151 (6151 取自板卡通道号 151)
+    if (eType == ProtocolType::MelsecBoardSim) {
+        return 6151;
     }
     return 7110;
 }

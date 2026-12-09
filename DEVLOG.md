@@ -2,6 +2,12 @@
 
 ## [2026-12-09]
 
+### 07:50 - 新增三菱板卡仿真协议
+- **修改文件**: `src/comm/BoardSimProtocol.h/.cpp` (新增), `src/comm/ProtocolFactory.h/.cpp`, `src/comm/PlcServer.cpp`, `src/core/AppConfig.cpp`, `CMakeLists.txt`, `scripts/lib/pivot.lua`, `scripts/枢视_双工位同时触发.lua`, `tests/test_protocols.cpp`, `tests/test_lua.cpp`, `联调说明.md`
+- **修改类型**: 新增 / 修改
+- **修改内容**: 协议下拉加「三菱板卡仿真 (CC-Link IE, 配枢视)」(枚举 6, 默认端口 6151, 只做服务端): 收枢视转来的 mdOpen / mdClose / mdReceiveEx / mdSendEx, 扮演视觉板卡 + 网络 + PLC CPU (网络 1 站 1); D 按网络号站号访问, 错了回 101 / 70; W 本卡 (网络 0 站 255) 和 PLC 共用寄存器表, 视觉只能写 W200~W3FF, 区外照回 0 不落地并告警。pivot.lua 加 out (视觉发送区偏移) 和 twoStep (两步握手: PLC 只清触发, 等视觉清回复触发再发下一条)。测试: test_protocols 加 boardSim_basic, test_lua 加 pivotTwoStepW; 和枢视仿真后端 + StationHandshake 跨仓联调 D / W 各 3 轮全对。全量 8/8, 0 警告
+- **关联功能**: 枢视三菱板卡联调
+
 ### 07:02 - 合入观微脚本审查修复
 - **修改文件**: `scripts/观微_握手.lua`, `src/comm/PlcServer.h/.cpp`, `src/script/LuaEngine.cpp`, `tests/test_lua.cpp`, `tests/test_protocols.cpp`, `联调说明.md` (来自分支 claude/review-fixes-1126)
 - **修改类型**: 合并

@@ -2,6 +2,7 @@
 // 覆盖: 正常读写、半包、粘包、垃圾数据、非法指令、地址越界
 #include <QtTest>
 
+#include "comm/BoardSimProtocol.h"
 #include "comm/KeyenceLinkProtocol.h"
 #include "comm/McAsciiProtocol.h"
 #include "comm/McBinaryProtocol.h"
@@ -15,10 +16,77 @@ static QByteArray hex(const char* pszHex)
     return QByteArray::fromHex(QByteArray(pszHex).replace(' ', ""));
 }
 
+// 20261209 ZJH 组一条仿真板卡请求 (小端)
+static QByteArray simReq(int nOp, int nPath, int nNet, int nSt, int nDev, int nAddr, int nBytes, const QList<int>& listWords = {})
+{
+    QByteArray ba("PVMD");
+    ba.append(char(nOp));
+    ba.append(3, '\0');
+    for (int nVal : { nPath, nNet, nSt, nDev, nAddr, nBytes }) {
+        for (int i = 0; i < 4; ++i) {
+            ba.append(char((quint32(nVal) >> (8 * i)) & 0xFF));
+        }
+    }
+    for (int nWord : listWords) {
+        ba.append(char(nWord & 0xFF));
+        ba.append(char((nWord >> 8) & 0xFF));
+    }
+    return ba;
+}
+// 20261209 ZJH 回复里的返回码 / 值
+static int ansRet(const QByteArray& ba) { return qFromLittleEndian<qint32>(ba.constData() + 4); }
+static int ansValue(const QByteArray& ba) { return qFromLittleEndian<qint32>(ba.constData() + 8); }
+
 class TestProtocols : public QObject
 {
     Q_OBJECT
 private slots:
+    // ---------------- 三菱板卡仿真 (配枢视) ----------------
+    // 20261209 ZJH 打开 / D 读写 / 网络号站号报错 / W 发送区 / 切帧
+    void boardSim_basic()
+    {
+        RegisterBank bank;
+        BoardSimProtocol pro;
+        QString strLog;
+        // 20261209 ZJH 打开通道 151 拿路径; 别的通道 -8
+        QByteArray baAns = pro.handleFrame(simReq(1, 151, 0, 0, 0, 0, 0), bank, strLog);
+        QCOMPARE(ansRet(baAns), 0);
+        const int nPath = ansValue(baAns);
+        QCOMPARE(ansRet(pro.handleFrame(simReq(1, 181, 0, 0, 0, 0, 0), bank, strLog)), -8);
+        // 20261209 ZJH 写 PLC 的 D100~D101, 再读回
+        baAns = pro.handleFrame(simReq(4, nPath, 1, 1, 13, 100, 4, { 0x1234, 0xFFFF }), bank, strLog);
+        QCOMPARE(ansRet(baAns), 0);
+        QCOMPARE(bank.getInt16(100), int16_t(0x1234));
+        baAns = pro.handleFrame(simReq(3, nPath, 1, 1, 13, 100, 4), bank, strLog);
+        QCOMPARE(ansRet(baAns), 0);
+        QCOMPARE(baAns.mid(12), QByteArray::fromHex("3412FFFF"));
+        // 20261209 ZJH 网络号错 101、站号错 70、本站没有 D 回 70、路径错 -1、软元件错 -3
+        QCOMPARE(ansRet(pro.handleFrame(simReq(3, nPath, 2, 1, 13, 100, 2), bank, strLog)), 101);
+        QCOMPARE(ansRet(pro.handleFrame(simReq(3, nPath, 1, 3, 13, 100, 2), bank, strLog)), 70);
+        QCOMPARE(ansRet(pro.handleFrame(simReq(3, nPath, 0, 255, 13, 100, 2), bank, strLog)), 70);
+        QCOMPARE(ansRet(pro.handleFrame(simReq(3, 7, 1, 1, 13, 100, 2), bank, strLog)), -1);
+        QCOMPARE(ansRet(pro.handleFrame(simReq(3, nPath, 1, 1, 99, 100, 2), bank, strLog)), -3);
+        // 20261209 ZJH 本卡 W：发送区 W200~W3FF 内落地；区外照回 0 但不落地、日志告警
+        QCOMPARE(ansRet(pro.handleFrame(simReq(4, nPath, 0, 255, 24, 0x310, 2, { 7 }), bank, strLog)), 0);
+        QCOMPARE(bank.getInt16(0x310), int16_t(7));
+        QCOMPARE(ansRet(pro.handleFrame(simReq(4, nPath, 0, 255, 24, 0x110, 2, { 9 }), bank, strLog)), 0);
+        QCOMPARE(bank.getInt16(0x110), int16_t(0));
+        QVERIFY(strLog.contains(QStringLiteral("W200~W3FF")));
+        // 20261209 ZJH 本卡读 W：读到网络上的那份（PLC 写的也能读）
+        bank.setInt16(0x100, 5);
+        baAns = pro.handleFrame(simReq(3, nPath, 0, 255, 24, 0x100, 2), bank, strLog);
+        QCOMPARE(baAns.mid(12), QByteArray::fromHex("0500"));
+        // 20261209 ZJH 切帧: 半包等、写带数据、开头垃圾丢 1 字节
+        const QByteArray baWrite = simReq(4, nPath, 1, 1, 13, 100, 4, { 1, 2 });
+        int nLen = 0;
+        QCOMPARE(pro.extractFrame(baWrite.left(20), nLen), IPlcProtocol::FrameStatus::Incomplete);
+        QCOMPARE(pro.extractFrame(baWrite.left(33), nLen), IPlcProtocol::FrameStatus::Incomplete);
+        QCOMPARE(pro.extractFrame(baWrite, nLen), IPlcProtocol::FrameStatus::Complete);
+        QCOMPARE(nLen, baWrite.size());
+        QCOMPARE(pro.extractFrame(QByteArray("xPVMD"), nLen), IPlcProtocol::FrameStatus::Garbage);
+        QCOMPARE(nLen, 1);
+    }
+
     // ---------------- MC 3E 二进制 ----------------
     void mcBinary_readWords()
     {
