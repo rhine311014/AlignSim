@@ -105,6 +105,11 @@ bool PlcServer::startClient(ProtocolType eType, const QString& strIp, int nPort)
         emit logMessage(QStringLiteral("端口无效: %1").arg(nPort), true);
         return false;
     }
+    // 20261209 ZJH 仿真板卡只做服务端 (枢视连进来), 没有客户端模式
+    if (eType == ProtocolType::MelsecBoardSim) {
+        emit logMessage(QStringLiteral("三菱板卡仿真只能用服务端模式 (枢视连本机 6151)"), true);
+        return false;
+    }
     m_bClientMode = true;
     m_bClientRunning = true;
     m_eType = eType;

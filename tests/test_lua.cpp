@@ -294,6 +294,39 @@ private slots:
         QVERIFY(std::abs(pose.dX - 1.0) < 1e-9 && std::abs(pose.dY - 2.0) < 1e-9 && std::abs(pose.dThetaDeg + 0.5) < 1e-9);
     }
 
+    void pivotTwoStepW()
+    {
+        // 20261209 ZJH 板卡 W 方式: 视觉写的项在 地址 + 0x200 (发送区偏移), 两步握手 (PLC 只清触发, 视觉清回复触发后才发下一条)
+        Fixture fx;
+        FakeVision vision{ fx.bank, 0x300, 0x320 };  // 视觉写: 握手 W300 起 (W100 + 200), 结果 W320 起
+        const int nPlcHs = 0x100;                    // PLC 写: 握手 W100 起
+        auto plcHs = [&](int k) { return nPlcHs + 2 * k; };
+        auto pendingW = [&](int nCmd) {
+            return fx.bank.getInt32(plcHs(0)) != 0 && fx.bank.getInt32(plcHs(1)) == nCmd && fx.bank.getInt32(vision.hs(10)) == 0;
+        };
+        QString strErr;
+        QVERIFY(fx.engine.start(QStringLiteral("faacW"),
+                                "local pv = require('pivot')\n"
+                                "local st = pv.station{ hs = 0x100, res = 0x120, out = 0x200, twoStep = true, beatMs = 0 }\n"
+                                "local ok, n, msg = st:run{ cmd = pv.CMD.FAAC, settleMs = 0, timeoutMs = 3000 }\n"
+                                "assert(ok and n == 1, tostring(msg))\n", strErr));
+        QVERIFY(waitFor([&] { return pendingW(33); }));
+        vision.reply(3, 2, 0, { { 1, 1000, 2000, -500 } });
+        // 20261209 ZJH PLC 收走后只清触发, 回复触发 (视觉的字) 不动; 视觉没清之前不发下一条
+        QVERIFY(waitFor([&] { return fx.bank.getInt32(plcHs(0)) == 0; }));
+        QTest::qWait(100);
+        QCOMPARE(fx.bank.getInt32(vision.hs(10)), 1);
+        QCOMPARE(fx.bank.getInt32(plcHs(0)), 0);
+        fx.bank.setInt32(vision.hs(10), 0);  // 视觉见触发回 0, 清回复触发
+        QVERIFY(waitFor([&] { return pendingW(3) && fx.bank.getInt32(plcHs(5)) == 1000; }));
+        vision.reply(33, 1, 0, {});
+        QVERIFY(waitFor([&] { return fx.bank.getInt32(plcHs(0)) == 0; }));
+        fx.bank.setInt32(vision.hs(10), 0);
+        QVERIFY(fx.engine.waitForDone(3000));
+        const Pose pose = fx.alignStage.commandedPose();
+        QVERIFY(std::abs(pose.dX - 1.0) < 1e-9 && std::abs(pose.dY - 2.0) < 1e-9);
+    }
+
     void pivotNgTimeoutAndHeartbeat()
     {
         Fixture fx;

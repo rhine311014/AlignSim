@@ -168,7 +168,7 @@ bool load(const QString& strPath, AppSettings& s, QString& strErr)
 
     const QJsonObject comm = root.value("comm").toObject();
     const int nProto = comm.value("protocol").toInt(static_cast<int>(s.eProtocol));
-    s.eProtocol = (nProto >= 0 && nProto <= 5) ? static_cast<ProtocolType>(nProto) : ProtocolType::McBinary;
+    s.eProtocol = (nProto >= 0 && nProto <= 6) ? static_cast<ProtocolType>(nProto) : ProtocolType::McBinary;
     s.bClientMode = comm.value("clientMode").toBool(s.bClientMode);
     s.bClientMasterPoll = comm.value("clientMasterPoll").toBool(s.bClientMasterPoll);
     s.strIp = comm.value("ip").toString(s.strIp);

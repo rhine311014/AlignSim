@@ -36,6 +36,7 @@ add_library(alignsim_core STATIC
     src/comm/McAsciiProtocol.h     src/comm/McAsciiProtocol.cpp
     src/comm/KeyenceLinkProtocol.h src/comm/KeyenceLinkProtocol.cpp
     src/comm/ModbusTcpProtocol.h   src/comm/ModbusTcpProtocol.cpp
+    src/comm/BoardSimProtocol.h    src/comm/BoardSimProtocol.cpp
     src/comm/ProtocolFactory.h     src/comm/ProtocolFactory.cpp
     src/comm/PlcServer.h           src/comm/PlcServer.cpp
     src/motion/StageKinematics.h   src/motion/StageKinematics.cpp

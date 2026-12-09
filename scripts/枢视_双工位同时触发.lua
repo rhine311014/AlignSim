@@ -13,7 +13,12 @@ for i = 1, nTimes do
     -- 20261209 ZJH 先都清, 再连着置两个触发 (中间不等)
     for _, st in ipairs(arrStations) do
         st:setHs(pv.HS.TRIG, 0)
-        st:setHs(pv.HS.ANS, 0)
+        -- 20261209 ZJH 两步握手 (板卡 W) 时回复触发由视觉清, 等它清完; 普通握手 PLC 自己清
+        if st.twoStep then
+            st:waitAnsCleared(nTimeoutMs)
+        else
+            st:setHs(pv.HS.ANS, 0)
+        end
     end
     for _, st in ipairs(arrStations) do
         st:send(nCmd, { p1 = 0 })
