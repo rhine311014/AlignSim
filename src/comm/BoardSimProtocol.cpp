@@ -127,6 +127,8 @@ QByteArray BoardSimProtocol::handleFrame(const QByteArray& baFrame, RegisterBank
         nRet = -3;  // 软元件类型不对
     }
     const int nWords = nBytes / 2;  // 字数
+    // 20261209 ZJH W 落在链接寄存器 W 区 (没设 W 区时退回 D 区, 老用法 / 单测)
+    RegisterBank& area = (nDev == s_nDevW && bank.linkW()) ? *bank.linkW() : bank;
     // 20261209 ZJH 地址越界: -2 (首地址不对)
     if (nRet == 0 && !RegisterBank::isRangeValid(nAddr, nWords)) {
         nRet = -2;
@@ -141,7 +143,7 @@ QByteArray BoardSimProtocol::handleFrame(const QByteArray& baFrame, RegisterBank
     // 20261209 ZJH 读: 寄存器区原样回
     if (!bWrite) {
         std::vector<uint16_t> vecWords;
-        bank.readWords(nAddr, nWords, vecWords);
+        area.readWords(nAddr, nWords, vecWords);
         QByteArray baData;
         baData.reserve(nBytes);
         for (uint16_t uWord : vecWords) {
@@ -160,7 +162,7 @@ QByteArray BoardSimProtocol::handleFrame(const QByteArray& baFrame, RegisterBank
         const int nFirst = std::max(nAddr, s_nVisionWFirst);             // 落在发送区的首
         const int nLast = std::min(nAddr + nWords - 1, s_nVisionWLast);  // 落在发送区的末
         if (nFirst <= nLast) {
-            bank.writeWords(nFirst, std::vector<uint16_t>(vecWords.begin() + (nFirst - nAddr), vecWords.begin() + (nLast - nAddr + 1)));
+            area.writeWords(nFirst, std::vector<uint16_t>(vecWords.begin() + (nFirst - nAddr), vecWords.begin() + (nLast - nAddr + 1)));
         }
         if (nFirst != nAddr || nLast != nAddr + nWords - 1) {
             strLog = QStringLiteral("%1 → 0, 但有字不在视觉站发送区 W200~W3FF, PLC 看不到 (查视觉发送区偏移)").arg(strWhat);
@@ -169,7 +171,7 @@ QByteArray BoardSimProtocol::handleFrame(const QByteArray& baFrame, RegisterBank
         strLog = strWhat;
         return makeAnswer(0, nBytes);
     }
-    bank.writeWords(nAddr, vecWords);
+    area.writeWords(nAddr, vecWords);
     strLog = strWhat;
     return makeAnswer(0, nBytes);
 }

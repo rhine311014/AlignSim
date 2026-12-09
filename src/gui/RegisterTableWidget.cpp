@@ -4,6 +4,7 @@
 #include "core/RegisterBank.h"
 
 #include <QAbstractItemView>
+#include <QComboBox>
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
@@ -27,6 +28,19 @@
 namespace {
 // 20261024 ZJH 列定义
 enum Column { ColAddr = 0, ColInt16, ColHex, ColInt32, ColFloat, ColDesc, ColCount };
+
+// 20261209 ZJH 起始地址框: 十六进制时大写 (W1A0, 与 GX Works / 枢视一致; QSpinBox 默认小写)
+class AddrSpinBox : public QSpinBox
+{
+public:
+    using QSpinBox::QSpinBox;
+
+protected:
+    QString textFromValue(int nValue) const override
+    {
+        return displayIntegerBase() == 16 ? QString::number(nValue, 16).toUpper() : QSpinBox::textFromValue(nValue);
+    }
+};
 
 // 20261209 ZJH 枢视协议 v0.2 握手区 16 项说明 (项号 = 下标)
 const char* const s_arrHandshakeItems[16] = {
@@ -115,6 +129,7 @@ QString registerDescription(int nAddr)
 RegisterTableWidget::RegisterTableWidget(RegisterBank* pBank, QWidget* pParent)
     : QWidget(pParent)
     , m_pBank(pBank)
+    , m_pBankD(pBank)
 {
     auto* pMain = new QVBoxLayout(this);
     pMain->setContentsMargins(10, 10, 10, 10);
@@ -128,7 +143,12 @@ RegisterTableWidget::RegisterTableWidget(RegisterBank* pBank, QWidget* pParent)
 
     auto* pTop = new QHBoxLayout();
     pTop->setSpacing(8);
-    m_pSpinStart = new QSpinBox(pTopCard);
+    // 20261209 ZJH 区域: D 数据寄存器 / W 链接寄存器 (没有 W 区时只能看 D)
+    m_pComboArea = new QComboBox(pTopCard);
+    m_pComboArea->addItems({ QStringLiteral("D 数据寄存器"), QStringLiteral("W 链接寄存器 (十六进制)") });
+    m_pComboArea->setToolTip(QStringLiteral("W 区给「三菱板卡仿真」用: PLC 站发 W0~W1FF, 视觉站发 W200~W3FF"));
+    m_pComboArea->setEnabled(pBank->linkW() != nullptr);
+    m_pSpinStart = new AddrSpinBox(pTopCard);
     m_pSpinStart->setRange(0, RegisterBank::s_nRegisterCount - s_nRowCount);
     m_pSpinStart->setPrefix(QStringLiteral("D"));
     m_pSpinStart->setSingleStep(s_nRowCount);
@@ -145,8 +165,22 @@ RegisterTableWidget::RegisterTableWidget(RegisterBank* pBank, QWidget* pParent)
     pBtnImport->setToolTip(QStringLiteral("从 JSON 快照文件恢复寄存器数值与协议备注"));
     auto* pBtnClear = new QPushButton(QStringLiteral("全部寄存器清零"), pTopCard);
     pBtnClear->setProperty("danger", true);
+    // 20261209 ZJH W 区跳转: PLC / 视觉两个发送区, 及按偏移 200 排的工位 1 握手 (PLC 写 W100, 视觉写 W300)
+    auto* pBtnW0 = new QPushButton(QStringLiteral("W0 (PLC 发送区)"), pTopCard);
+    auto* pBtnW100 = new QPushButton(QStringLiteral("W100 (工位1握手·PLC写)"), pTopCard);
+    pBtnW100->setProperty("primary", true);
+    auto* pBtnW200 = new QPushButton(QStringLiteral("W200 (视觉发送区)"), pTopCard);
+    auto* pBtnW300 = new QPushButton(QStringLiteral("W300 (工位1握手·视觉写)"), pTopCard);
+    m_lstDOnly = { pBtnD0, pBtnD100, pBtnD1000, pBtnD200St2, pBtnD9000, pBtnExport, pBtnImport };
+    m_lstWOnly = { pBtnW0, pBtnW100, pBtnW200, pBtnW300 };
+    pTop->addWidget(new QLabel(QStringLiteral("区域:"), pTopCard));
+    pTop->addWidget(m_pComboArea);
     pTop->addWidget(new QLabel(QStringLiteral("起始地址:"), pTopCard));
     pTop->addWidget(m_pSpinStart);
+    for (QPushButton* pBtnW : { pBtnW0, pBtnW100, pBtnW200, pBtnW300 }) {
+        pTop->addWidget(pBtnW);
+        pBtnW->setVisible(false);
+    }
     pTop->addWidget(pBtnD0);
     pTop->addWidget(pBtnD100);
     pTop->addWidget(pBtnD1000);
@@ -171,7 +205,9 @@ RegisterTableWidget::RegisterTableWidget(RegisterBank* pBank, QWidget* pParent)
     pBtnTrigPick->setToolTip(QStringLiteral("清 D220, 写 D202=38 (FALP 拾取拍照), 再置 D200=1, 模拟一次 PLC 拾取请求"));
     auto* pBtnResetHandshake = new QPushButton(QStringLiteral("复位握手 (工位1/2 触发与回复触发清零)"), pTopCard);
     pBtnResetHandshake->setToolTip(QStringLiteral("将 D100 / D200 (触发) 与 D120 / D220 (回复触发) 清零"));
-    pQuickRow->addWidget(new QLabel(QStringLiteral("联调快捷触发:"), pTopCard));
+    auto* pLabelQuick = new QLabel(QStringLiteral("联调快捷触发:"), pTopCard);
+    m_lstDOnly << pLabelQuick << pBtnTrigAlign << pBtnTrigCalib << pBtnTrigPick << pBtnResetHandshake;  // 20261209 ZJH 快捷触发按 D 区协议
+    pQuickRow->addWidget(pLabelQuick);
     pQuickRow->addWidget(pBtnTrigAlign);
     pQuickRow->addWidget(pBtnTrigCalib);
     pQuickRow->addWidget(pBtnTrigPick);
@@ -202,6 +238,11 @@ RegisterTableWidget::RegisterTableWidget(RegisterBank* pBank, QWidget* pParent)
     connect(pBtnD1000, &QPushButton::clicked, this, [this] { m_pSpinStart->setValue(1000); });
     connect(pBtnD200St2, &QPushButton::clicked, this, [this] { m_pSpinStart->setValue(200); });
     connect(pBtnD9000, &QPushButton::clicked, this, [this] { m_pSpinStart->setValue(9000); });
+    connect(pBtnW0, &QPushButton::clicked, this, [this] { m_pSpinStart->setValue(0); });
+    connect(pBtnW100, &QPushButton::clicked, this, [this] { m_pSpinStart->setValue(0x100); });
+    connect(pBtnW200, &QPushButton::clicked, this, [this] { m_pSpinStart->setValue(0x200); });
+    connect(pBtnW300, &QPushButton::clicked, this, [this] { m_pSpinStart->setValue(0x300); });
+    connect(m_pComboArea, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int nIndex) { setArea(nIndex == 1); });
     connect(pBtnExport, &QPushButton::clicked, this, &RegisterTableWidget::onExportSnapshot);
     connect(pBtnImport, &QPushButton::clicked, this, &RegisterTableWidget::onImportSnapshot);
     connect(pBtnClear, &QPushButton::clicked, this, [this] {
@@ -211,9 +252,9 @@ RegisterTableWidget::RegisterTableWidget(RegisterBank* pBank, QWidget* pParent)
     // 20261209 ZJH 一次快捷触发: 先清回复触发 (视觉见回复触发为 0 才接单), 写指令码, 最后置触发 (协议: 参数先写好再置触发)
     auto triggerStation = [this](int nHsAddr, int nCmd) {
         m_pSpinStart->setValue(nHsAddr);           // 跳到该工位握手区, 方便看回复
-        m_pBank->setInt32(nHsAddr + 20, 0);        // 项 10 回复触发清零
-        m_pBank->setInt32(nHsAddr + 2, nCmd);      // 项 1 指令码
-        m_pBank->setInt32(nHsAddr, 1);             // 项 0 触发
+        m_pBankD->setInt32(nHsAddr + 20, 0);        // 项 10 回复触发清零
+        m_pBankD->setInt32(nHsAddr + 2, nCmd);      // 项 1 指令码
+        m_pBankD->setInt32(nHsAddr, 1);             // 项 0 触发
     };
     connect(pBtnTrigAlign, &QPushButton::clicked, this, [triggerStation] { triggerStation(100, 32); });
     connect(pBtnTrigCalib, &QPushButton::clicked, this, [triggerStation] { triggerStation(100, 10); });
@@ -221,13 +262,25 @@ RegisterTableWidget::RegisterTableWidget(RegisterBank* pBank, QWidget* pParent)
     connect(pBtnResetHandshake, &QPushButton::clicked, this, [this] {
         // 20261209 ZJH 工位 1、2: 先清触发再清回复触发 (协议规定的清除顺序)
         for (int nHsAddr : { 100, 200 }) {
-            m_pBank->setInt32(nHsAddr, 0);
-            m_pBank->setInt32(nHsAddr + 20, 0);
+            m_pBankD->setInt32(nHsAddr, 0);
+            m_pBankD->setInt32(nHsAddr + 20, 0);
         }
     });
     connect(m_pRefreshTimer, &QTimer::timeout, this, &RegisterTableWidget::refresh);
     // 20261024 ZJH 寄存器写入可能来自脚本线程, 排队连接
-    connect(m_pBank, &RegisterBank::registersChanged, this, &RegisterTableWidget::onRegistersChanged, Qt::QueuedConnection);
+    // 20261209 ZJH D / W 两区各自的写入只在显示该区时刷新
+    connect(m_pBankD, &RegisterBank::registersChanged, this, [this](int nAddr, int nCount) {
+        if (!m_bW) {
+            onRegistersChanged(nAddr, nCount);
+        }
+    }, Qt::QueuedConnection);
+    if (m_pBankD->linkW()) {
+        connect(m_pBankD->linkW(), &RegisterBank::registersChanged, this, [this](int nAddr, int nCount) {
+            if (m_bW) {
+                onRegistersChanged(nAddr, nCount);
+            }
+        }, Qt::QueuedConnection);
+    }
     connect(m_pTable, &QTableWidget::itemChanged, this, &RegisterTableWidget::onItemChanged);
 
     loadCustomDescriptions();
@@ -236,11 +289,35 @@ RegisterTableWidget::RegisterTableWidget(RegisterBank* pBank, QWidget* pParent)
 
 QString RegisterTableWidget::descriptionFor(int nAddr) const
 {
-    auto it = m_hashCustomDesc.find(nAddr);
+    auto it = m_hashCustomDesc.find(descKey(nAddr));
     if (it != m_hashCustomDesc.end()) {
         return it.value();
     }
-    return registerDescription(nAddr);
+    return m_bW ? QString() : registerDescription(nAddr);  // 20261209 ZJH 内置说明只有 D 区
+}
+
+// 20261209 ZJH 切 D / W 区: 换寄存器块、地址进制和前缀、显隐各区按钮, 起始地址回 0
+void RegisterTableWidget::setArea(bool bW)
+{
+    if (bW && !m_pBankD->linkW()) {
+        return;  // 没有 W 区
+    }
+    m_bW = bW;
+    m_pBank = bW ? m_pBankD->linkW() : m_pBankD;
+    m_hashChangedTick.clear();
+    for (QWidget* pWidget : m_lstDOnly) {
+        pWidget->setVisible(!bW);
+    }
+    for (QWidget* pWidget : m_lstWOnly) {
+        pWidget->setVisible(bW);
+    }
+    m_pSpinStart->blockSignals(true);
+    m_pSpinStart->setPrefix(bW ? QStringLiteral("W") : QStringLiteral("D"));
+    m_pSpinStart->setDisplayIntegerBase(bW ? 16 : 10);
+    m_pSpinStart->setSingleStep(bW ? 0x40 : s_nRowCount);
+    m_pSpinStart->setValue(bW ? 0x100 : 100);
+    m_pSpinStart->blockSignals(false);
+    refresh();
 }
 
 void RegisterTableWidget::loadCustomDescriptions()
@@ -253,7 +330,9 @@ void RegisterTableWidget::loadCustomDescriptions()
     for (auto it = obj.begin(); it != obj.end(); ++it) {
         bool bOk = false;
         const int nAddr = it.key().toInt(&bOk);
-        if (bOk && nAddr >= 0 && nAddr < RegisterBank::s_nRegisterCount) {
+        // 20261209 ZJH D 区 0~65535, W 区备注键 s_nWKeyBase 起
+        if (bOk && nAddr >= 0 && (nAddr < RegisterBank::s_nRegisterCount
+                                  || (nAddr >= s_nWKeyBase && nAddr < s_nWKeyBase + RegisterBank::s_nRegisterCount))) {
             m_hashCustomDesc.insert(nAddr, it.value().toString());
         }
     }
@@ -331,7 +410,7 @@ void RegisterTableWidget::refresh()
         float fValue = 0.0f;
         std::memcpy(&fValue, &nRaw32, sizeof(fValue));
         const QStringList lstText = {
-            QStringLiteral("D%1").arg(nAddr), QString::number(static_cast<int16_t>(nLow)),
+            m_bW ? QStringLiteral("W%1").arg(nAddr, 0, 16).toUpper() : QStringLiteral("D%1").arg(nAddr), QString::number(static_cast<int16_t>(nLow)),
             QStringLiteral("%1").arg(nLow, 4, 16, QChar('0')).toUpper(),
             QString::number(bHas32 ? static_cast<int32_t>(nRaw32) : 0),
             QString::number(bHas32 ? fValue : 0.0f, 'g', 7),
@@ -413,7 +492,7 @@ void RegisterTableWidget::onItemChanged(QTableWidgetItem* pItem)
         break;
     }
     case ColDesc: {
-        m_hashCustomDesc.insert(nAddr, pItem->text().trimmed());
+        m_hashCustomDesc.insert(descKey(nAddr), pItem->text().trimmed());
         saveCustomDescriptions();
         return;  // 备注编辑无需触发数值还原刷新
     }

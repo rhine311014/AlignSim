@@ -35,6 +35,11 @@ public:
     // 20261024 ZJH 全部清零
     void clear();
 
+    // 20261209 ZJH 链接寄存器 W 区 (CC-Link IE): 另一块同样大小的寄存器, 由 D 区带着走 (协议 / 脚本按需取用)
+    // 仿真板卡的 W 读写、脚本里 'W100' 形式的地址都落在这里; 没设时为空
+    void setLinkW(RegisterBank* pBankW) { m_pLinkW = pBankW; }
+    RegisterBank* linkW() const { return m_pLinkW; }
+
 signals:
     // 20261024 ZJH 寄存器内容被写入后触发 (可能来自任意线程, 界面用排队连接接收)
     // nAddr: 起始地址; nCount: 被写入的字数
@@ -42,5 +47,6 @@ signals:
 
 private:
     mutable QMutex m_mutex;              // 保护 m_vecWords 的互斥锁
+    RegisterBank* m_pLinkW = nullptr;    // 20261209 ZJH 链接寄存器 W 区 (不持有)
     std::vector<uint16_t> m_vecWords;    // 寄存器存储区, 大小固定为 s_nRegisterCount
 };

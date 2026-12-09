@@ -78,6 +78,7 @@ private:
 
     AppSettings m_settings;            // 当前配置
     RegisterBank* m_pBank = nullptr;   // 寄存器区
+    RegisterBank* m_pBankW = nullptr;  // 20261209 ZJH 链接寄存器 W 区
     Stage* m_pAlignStage = nullptr;    // 对位平台
     Stage* m_pPickStage = nullptr;     // 拾取头
     AlignScene* m_pAlignScene = nullptr;

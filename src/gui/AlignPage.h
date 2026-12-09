@@ -39,6 +39,7 @@ private slots:
     void onToggleCalibDemo();         // 20261106 ZJH 一键九点平移+三点旋转动态标定演练
     void onPopoutCamera();            // 弹出选中相机窗口
     void onPopoutGlobal();            // 弹出全局视图窗口
+    void onFitScreen();               // 20261209 ZJH 铺满目标屏: 按选中相机视野算 px/mm、开固定比例、该相机视图弹到目标屏全屏
     void refreshResidual();           // 刷新残差显示与标定真值
     void onDisplayChanged();          // 固定比例控件 → 场景显示配置
     void rebuildCameraViews();        // 按相机数量重建视图网格
@@ -77,6 +78,7 @@ private:
     QDoubleSpinBox* m_pSpinRandXY = nullptr;   // 随机偏差 XY 上限
     QDoubleSpinBox* m_pSpinRandTheta = nullptr;// 随机偏差 θ 上限
     QComboBox* m_pComboPopCam = nullptr;       // 弹出窗口选择的相机
+    QComboBox* m_pComboScreen = nullptr;       // 20261209 ZJH 目标屏
     QLabel* m_pLabelResidual = nullptr;        // 残差显示
     QTimer* m_pResidualTimer = nullptr;        // 残差刷新节流
     QTimer* m_pCalibDemoTimer = nullptr;       // 20261106 ZJH 九点标定动态演练定时器

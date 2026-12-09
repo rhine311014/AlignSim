@@ -46,6 +46,8 @@ private slots:
     void boardSim_basic()
     {
         RegisterBank bank;
+        RegisterBank bankW;  // 20261209 ZJH 链接寄存器 W 区
+        bank.setLinkW(&bankW);
         BoardSimProtocol pro;
         QString strLog;
         // 20261209 ZJH 打开通道 151 拿路径; 别的通道 -8
@@ -68,12 +70,13 @@ private slots:
         QCOMPARE(ansRet(pro.handleFrame(simReq(3, nPath, 1, 1, 99, 100, 2), bank, strLog)), -3);
         // 20261209 ZJH 本卡 W：发送区 W200~W3FF 内落地；区外照回 0 但不落地、日志告警
         QCOMPARE(ansRet(pro.handleFrame(simReq(4, nPath, 0, 255, 24, 0x310, 2, { 7 }), bank, strLog)), 0);
-        QCOMPARE(bank.getInt16(0x310), int16_t(7));
+        QCOMPARE(bankW.getInt16(0x310), int16_t(7));
+        QCOMPARE(bank.getInt16(0x310), int16_t(0));  // 20261209 ZJH W 不落到 D 区
         QCOMPARE(ansRet(pro.handleFrame(simReq(4, nPath, 0, 255, 24, 0x110, 2, { 9 }), bank, strLog)), 0);
-        QCOMPARE(bank.getInt16(0x110), int16_t(0));
+        QCOMPARE(bankW.getInt16(0x110), int16_t(0));
         QVERIFY(strLog.contains(QStringLiteral("W200~W3FF")));
         // 20261209 ZJH 本卡读 W：读到网络上的那份（PLC 写的也能读）
-        bank.setInt16(0x100, 5);
+        bankW.setInt16(0x100, 5);
         baAns = pro.handleFrame(simReq(3, nPath, 0, 255, 24, 0x100, 2), bank, strLog);
         QCOMPARE(baAns.mid(12), QByteArray::fromHex("0500"));
         // 20261209 ZJH 切帧: 半包等、写带数据、开头垃圾丢 1 字节
