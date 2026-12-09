@@ -10,6 +10,27 @@
 
 namespace {
 constexpr double s_dRad2Deg = 180.0 / 3.14159265358979323846;
+// 20261105 ZJH 预设里对象相对目标错开多远: 视野短边 × 它 (用户 11-05: 初始状态目标、对象不要重合, 不然框模板会框进另一个)
+constexpr double s_dPresetApartRatio = 1.0 / 3.0;
+
+// 20261105 ZJH 预设用的一对 Mark: 目标在 (dX, dY), 对象名义位置在目标上方 视野短边/3 处 (平台原点、无来料偏差时两者分开;
+// 残差仍是对象 − 目标, 对位要把对象搬到目标上). 错开量取视野短边 1/3: 对象留在视野里 (中心离视野边至少 1/6 短边)
+MarkPair presetApartPair(const QString& strName, int nCamera, double dX, double dY, const AlignCamera& cam)
+{
+    const double dApart = std::min(cam.dFovW, cam.dFovH) * s_dPresetApartRatio;  // 对象相对目标错开的距离 (mm)
+    return MarkPair{ strName, nCamera, dX, dY, 0.0, dX, dY + dApart, 0.0 };       // 交回: 目标原位, 对象上移
+}
+}
+
+double markDrawSize(const MarkPair& mark, const MarkStyle& style, bool bTarget)
+{
+    // 20261105 ZJH 该对单独尺寸优先 (Mark 表「尺寸」列, 目标对象同大)
+    if (mark.dSize > 0.0) {
+        return mark.dSize;
+    }
+    const double dRole = bTarget ? style.dTargetSize : style.dObjectSize;  // 目标 / 对象各自的尺寸
+    // 20261105 ZJH 各自尺寸 > 0 用它, 否则跟全局
+    return dRole > 0.0 ? dRole : style.dSize;
 }
 
 AlignScene::AlignScene(Stage* pStage, QObject* pParent)
@@ -254,29 +275,35 @@ AlignResidual AlignScene::residual() const
 void AlignScene::applyPresetSingleCamera()
 {
     // 20261024 ZJH 一个相机 60x45mm 视野, 内有两对 Mark, 间距 40mm
-    setCameras({ AlignCamera{ QStringLiteral("相机1"), 0.0, 0.0, 60.0, 45.0 } });
-    setMarks({ MarkPair{ QStringLiteral("Mark1"), 0, -20.0, 0.0, 0.0, -20.0, 0.0, 0.0 },
-               MarkPair{ QStringLiteral("Mark2"), 0, 20.0, 0.0, 0.0, 20.0, 0.0, 0.0 } });
+    const AlignCamera cam{ QStringLiteral("相机1"), 0.0, 0.0, 60.0, 45.0 };  // 唯一的相机
+    setCameras({ cam });
+    // 20261105 ZJH 对象错开在目标上方 15mm (视野短边 1/3), 初始状态两者分开
+    setMarks({ presetApartPair(QStringLiteral("Mark1"), 0, -20.0, 0.0, cam),
+               presetApartPair(QStringLiteral("Mark2"), 0, 20.0, 0.0, cam) });
 }
 
 void AlignScene::applyPresetDualCamera()
 {
     // 20261024 ZJH 两个相机相距 200mm, 各看一对 Mark (视野 20x15mm, 典型高精度对位)
-    setCameras({ AlignCamera{ QStringLiteral("相机1"), -100.0, 0.0, 20.0, 15.0 },
-                 AlignCamera{ QStringLiteral("相机2"), 100.0, 0.0, 20.0, 15.0 } });
-    setMarks({ MarkPair{ QStringLiteral("Mark1"), 0, -100.0, 0.0, 0.0, -100.0, 0.0, 0.0 },
-               MarkPair{ QStringLiteral("Mark2"), 1, 100.0, 0.0, 0.0, 100.0, 0.0, 0.0 } });
+    const AlignCamera cam1{ QStringLiteral("相机1"), -100.0, 0.0, 20.0, 15.0 };  // 左相机
+    const AlignCamera cam2{ QStringLiteral("相机2"), 100.0, 0.0, 20.0, 15.0 };   // 右相机
+    setCameras({ cam1, cam2 });
+    // 20261105 ZJH 对象错开在目标上方 5mm (视野短边 1/3)
+    setMarks({ presetApartPair(QStringLiteral("Mark1"), 0, -100.0, 0.0, cam1),
+               presetApartPair(QStringLiteral("Mark2"), 1, 100.0, 0.0, cam2) });
 }
 
 void AlignScene::applyPresetTripleCamera()
 {
     // 20261026 ZJH 三个相机呈品字形/L形分布, 各看一对 Mark
-    setCameras({ AlignCamera{ QStringLiteral("相机1"), -100.0, -60.0, 20.0, 15.0 },
-                 AlignCamera{ QStringLiteral("相机2"), 100.0, -60.0, 20.0, 15.0 },
-                 AlignCamera{ QStringLiteral("相机3"), 0.0, 60.0, 20.0, 15.0 } });
-    setMarks({ MarkPair{ QStringLiteral("Mark1"), 0, -100.0, -60.0, 0.0, -100.0, -60.0, 0.0 },
-               MarkPair{ QStringLiteral("Mark2"), 1, 100.0, -60.0, 0.0, 100.0, -60.0, 0.0 },
-               MarkPair{ QStringLiteral("Mark3"), 2, 0.0, 60.0, 0.0, 0.0, 60.0, 0.0 } });
+    const AlignCamera cam1{ QStringLiteral("相机1"), -100.0, -60.0, 20.0, 15.0 };  // 左下
+    const AlignCamera cam2{ QStringLiteral("相机2"), 100.0, -60.0, 20.0, 15.0 };   // 右下
+    const AlignCamera cam3{ QStringLiteral("相机3"), 0.0, 60.0, 20.0, 15.0 };      // 上中
+    setCameras({ cam1, cam2, cam3 });
+    // 20261105 ZJH 对象错开在目标上方 5mm (视野短边 1/3)
+    setMarks({ presetApartPair(QStringLiteral("Mark1"), 0, -100.0, -60.0, cam1),
+               presetApartPair(QStringLiteral("Mark2"), 1, 100.0, -60.0, cam2),
+               presetApartPair(QStringLiteral("Mark3"), 2, 0.0, 60.0, cam3) });
 }
 
 void AlignScene::applyPresetQuadCamera()
@@ -288,7 +315,8 @@ void AlignScene::applyPresetQuadCamera()
     const double arrY[4] = { 60.0, 60.0, -60.0, -60.0 };      // 四角 Y
     for (int i = 0; i < 4; ++i) {  // 逐角创建相机和 Mark
         vecCams.push_back(AlignCamera{ QStringLiteral("相机%1").arg(i + 1), arrX[i], arrY[i], 20.0, 15.0 });
-        vecMarks.push_back(MarkPair{ QStringLiteral("Mark%1").arg(i + 1), i, arrX[i], arrY[i], 0.0, arrX[i], arrY[i], 0.0 });
+        // 20261105 ZJH 对象错开在目标上方 5mm (视野短边 1/3)
+        vecMarks.push_back(presetApartPair(QStringLiteral("Mark%1").arg(i + 1), i, arrX[i], arrY[i], vecCams.back()));
     }
     setCameras(vecCams);
     setMarks(vecMarks);

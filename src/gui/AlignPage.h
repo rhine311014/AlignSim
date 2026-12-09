@@ -35,6 +35,8 @@ private slots:
     void onStyleChanged();            // 外观控件 → 场景
     void onSetOffset();               // 设置来料偏差
     void onRandomOffset();            // 随机来料偏差
+    void onOneClickAlign();           // 20261106 ZJH 一键闭环对位收敛 (按当前残差自动解算平台补偿位姿并移动)
+    void onToggleCalibDemo();         // 20261106 ZJH 一键九点平移+三点旋转动态标定演练
     void onPopoutCamera();            // 弹出选中相机窗口
     void onPopoutGlobal();            // 弹出全局视图窗口
     void refreshResidual();           // 刷新残差显示与标定真值
@@ -69,11 +71,15 @@ private:
     QComboBox* m_pComboObjectShape = nullptr;  // 对象 Mark 图形
     QDoubleSpinBox* m_pSpinMarkSize = nullptr; // Mark 尺寸
     QDoubleSpinBox* m_pSpinLineWidth = nullptr;// 线宽
+    QDoubleSpinBox* m_pSpinTargetSize = nullptr; // 20261105 ZJH 目标 Mark 尺寸 (0 = 跟全局)
+    QDoubleSpinBox* m_pSpinObjectSize = nullptr; // 20261105 ZJH 对象 Mark 尺寸 (0 = 跟全局)
     QDoubleSpinBox* m_arrSpinOffset[3] = {};   // 来料偏差 x/y/θ
     QDoubleSpinBox* m_pSpinRandXY = nullptr;   // 随机偏差 XY 上限
     QDoubleSpinBox* m_pSpinRandTheta = nullptr;// 随机偏差 θ 上限
     QComboBox* m_pComboPopCam = nullptr;       // 弹出窗口选择的相机
     QLabel* m_pLabelResidual = nullptr;        // 残差显示
     QTimer* m_pResidualTimer = nullptr;        // 残差刷新节流
+    QTimer* m_pCalibDemoTimer = nullptr;       // 20261106 ZJH 九点标定动态演练定时器
+    int m_nCalibDemoStep = 0;                  // 当前演练步序号
     bool m_bResidualDirty = false;             // 20261026 ZJH 页签不可见期间场景有变化, 待显示时刷新
 };

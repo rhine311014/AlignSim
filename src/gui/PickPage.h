@@ -37,6 +37,7 @@ private slots:
     void onMoveToSelected();                       // 拾取头移到选中产品 (调试用, 完美拾取)
     void onPick();                                 // 手动拾取
     void onPlace();                                // 手动放下
+    void onStepAutoPick();                         // 20261106 ZJH 自动连续拾取演练单步
     void onPopout();                               // 弹出视图窗口
     void refresh();                                // 刷新产品表与结果
     void onDisplayChanged();                       // 显示控件 → 场景显示配置
@@ -84,6 +85,7 @@ private:
     QCheckBox* m_pChkHead = nullptr;          // 显示拾取头
     QLabel* m_pLabelResult = nullptr;         // 结果与统计
     QTimer* m_pRefreshTimer = nullptr;        // 刷新节流
+    QTimer* m_pAutoPickTimer = nullptr;       // 20261106 ZJH 自动连续拾取演练定时器
     bool m_bFilling = false;                  // 程序填表中
     bool m_bDirty = false;                    // 20261026 ZJH 页签不可见期间场景有变化, 待显示时刷新
 };

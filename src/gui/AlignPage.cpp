@@ -32,7 +32,8 @@
 namespace {
 // 20261024 ZJH Mark 图形下拉项, 顺序与 MarkShape 数值一致
 const QStringList s_lstShapes = { QStringLiteral("十字"), QStringLiteral("实心圆"), QStringLiteral("L 角"),
-                                  QStringLiteral("实心方块"), QStringLiteral("圆环十字") };
+                                  QStringLiteral("实心方块"), QStringLiteral("圆环十字"),
+                                  QStringLiteral("空心方框"), QStringLiteral("圆环") };  // 20261105 ZJH 追加两种空心图形
 
 QDoubleSpinBox* makeSpin(double dMin, double dMax, int nDecimals, double dValue, QWidget* pParent)
 {
@@ -198,8 +199,8 @@ AlignPage::AlignPage(AlignScene* pScene, QWidget* pParent)
     pTeleLayout->addWidget(pTruthCard);
     pRightLayout->addWidget(pGrpTelemetry);
 
-    // 2. 来料偏差快捷操作卡片
-    auto* pGrpOffset = new QGroupBox(QStringLiteral("来料偏差模拟 (产品放置误差)"), pRightPanel);
+    // 2. 来料偏差与一键闭环对位测试卡片
+    auto* pGrpOffset = new QGroupBox(QStringLiteral("来料偏差与闭环对位测试 (画布左键可拖对象Mark / Ctrl+滚轮调角)"), pRightPanel);
     auto* pOffsetLayout = new QGridLayout(pGrpOffset);
     pOffsetLayout->setHorizontalSpacing(6);
     pOffsetLayout->setVerticalSpacing(6);
@@ -212,14 +213,22 @@ AlignPage::AlignPage(AlignScene* pScene, QWidget* pParent)
     auto* pBtnSetOffset = new QPushButton(QStringLiteral("设置偏差"), pGrpOffset);
     m_pSpinRandXY = makeSpin(0, 100, 3, 2.0, pGrpOffset);
     m_pSpinRandTheta = makeSpin(0, 45, 3, 1.0, pGrpOffset);
-    auto* pBtnRandom = new QPushButton(QStringLiteral("随机生成来料偏差"), pGrpOffset);
-    pBtnRandom->setProperty("primary", true);
+    auto* pBtnRandom = new QPushButton(QStringLiteral("随机偏差"), pGrpOffset);
+    auto* pBtnOneClickAlign = new QPushButton(QStringLiteral("⚡ 一键闭环对位收敛"), pGrpOffset);
+    pBtnOneClickAlign->setProperty("primary", true);
+    pBtnOneClickAlign->setToolTip(QStringLiteral("根据当前对象与目标 Mark 的偏差, 自动解算绕旋转中心的平台补偿位姿并执行一次闭环对位移动"));
+    auto* pBtnCalibDemo = new QPushButton(QStringLiteral("🎯 九点标定演练"), pGrpOffset);
+    pBtnCalibDemo->setToolTip(QStringLiteral("自动开启标定Mark并动态步进演示 9 点平移 + 3 点旋转标定轨迹 (再次点击可停止)"));
+    auto* pBtnStageHome = new QPushButton(QStringLiteral("平台回零"), pGrpOffset);
     pOffsetLayout->addWidget(pBtnSetOffset, 1, 0, 1, 2);
     pOffsetLayout->addWidget(new QLabel(QStringLiteral("随机 ±XY"), pGrpOffset), 1, 2);
     pOffsetLayout->addWidget(m_pSpinRandXY, 1, 3);
     pOffsetLayout->addWidget(new QLabel(QStringLiteral("±θ°"), pGrpOffset), 1, 4);
     pOffsetLayout->addWidget(m_pSpinRandTheta, 1, 5);
-    pOffsetLayout->addWidget(pBtnRandom, 2, 0, 1, 6);
+    pOffsetLayout->addWidget(pBtnRandom, 2, 0, 1, 2);
+    pOffsetLayout->addWidget(pBtnOneClickAlign, 2, 2, 1, 2);
+    pOffsetLayout->addWidget(pBtnCalibDemo, 2, 4, 1, 1);
+    pOffsetLayout->addWidget(pBtnStageHome, 2, 5, 1, 1);
     pRightLayout->addWidget(pGrpOffset);
 
     // 3. 分页配置区 (Tab 1: 相机与Mark表; Tab 2: Mark外观、标定与光学模拟)
@@ -296,6 +305,17 @@ AlignPage::AlignPage(AlignScene* pScene, QWidget* pParent)
     m_pSpinLineWidth->setSingleStep(0.1);
     m_pSpinLineWidth->setSuffix(QStringLiteral(" mm"));
     m_pSpinLineWidth->setKeyboardTracking(true);
+    // 20261105 ZJH 目标 / 对象各自尺寸: 0 显示「跟全局」; 框套块 (目标空心方框大、对象实心方块小) 靠它
+    auto makeRoleSize = [pGrpStyle]() {
+        QDoubleSpinBox* pSpin = makeSpin(0.0, 200, 2, 0.0, pGrpStyle);       // 0 起步: 0 = 跟全局
+        pSpin->setSingleStep(0.5);                                            // 与全局尺寸同步长
+        pSpin->setSuffix(QStringLiteral(" mm"));
+        pSpin->setSpecialValueText(QStringLiteral("跟全局"));                 // 最小值 0 显示成「跟全局」
+        pSpin->setKeyboardTracking(true);
+        return pSpin;                                                         // 交回建好的输入框
+    };
+    m_pSpinTargetSize = makeRoleSize();
+    m_pSpinObjectSize = makeRoleSize();
     pStyleGrid->addWidget(new QLabel(QStringLiteral("目标图形"), pGrpStyle), 0, 0);
     pStyleGrid->addWidget(m_pComboTargetShape, 0, 1);
     pStyleGrid->addWidget(new QLabel(QStringLiteral("对象图形"), pGrpStyle), 0, 2);
@@ -304,6 +324,21 @@ AlignPage::AlignPage(AlignScene* pScene, QWidget* pParent)
     pStyleGrid->addWidget(m_pSpinMarkSize, 1, 1);
     pStyleGrid->addWidget(new QLabel(QStringLiteral("全局线宽"), pGrpStyle), 1, 2);
     pStyleGrid->addWidget(m_pSpinLineWidth, 1, 3);
+    pStyleGrid->addWidget(new QLabel(QStringLiteral("目标尺寸"), pGrpStyle), 2, 0);  // 20261105 ZJH 第三行: 目标 / 对象各自尺寸
+    pStyleGrid->addWidget(m_pSpinTargetSize, 2, 1);
+    pStyleGrid->addWidget(new QLabel(QStringLiteral("对象尺寸"), pGrpStyle), 2, 2);
+    pStyleGrid->addWidget(m_pSpinObjectSize, 2, 3);
+    auto* pStylePresetRow = new QHBoxLayout();
+    pStylePresetRow->addWidget(new QLabel(QStringLiteral("样式快捷预设:"), pGrpStyle));
+    auto* pBtnBoxInBox = new QPushButton(QStringLiteral("框套块 (空心框6+实心块3)"), pGrpStyle);
+    pBtnBoxInBox->setToolTip(QStringLiteral("目标用 6mm 空心方框、对象用 3mm 实心方块, 对位重合时小块落在方框正中央互不遮挡"));
+    auto* pBtnRingInCircle = new QPushButton(QStringLiteral("环套圆 (圆环6+实心圆3)"), pGrpStyle);
+    pBtnRingInCircle->setToolTip(QStringLiteral("目标用 6mm 圆环、对象用 3mm 实心圆, 对位重合时同心互不遮挡"));
+    auto* pBtnClassicCross = new QPushButton(QStringLiteral("经典 (十字+L角)"), pGrpStyle);
+    pStylePresetRow->addWidget(pBtnBoxInBox, 1);
+    pStylePresetRow->addWidget(pBtnRingInCircle, 1);
+    pStylePresetRow->addWidget(pBtnClassicCross, 1);
+    pStyleGrid->addLayout(pStylePresetRow, 3, 0, 1, 4);
     pStyleLayout->addWidget(pGrpStyle);
 
     auto* pGrpCalibCfg = new QGroupBox(QStringLiteral("标定专用 Mark 参数 (纯黑高对比度)"), pTabStyle);
@@ -367,7 +402,52 @@ AlignPage::AlignPage(AlignScene* pScene, QWidget* pParent)
     m_pResidualTimer->setSingleShot(true);
     m_pResidualTimer->setInterval(50);
 
+    m_pCalibDemoTimer = new QTimer(this);
+    m_pCalibDemoTimer->setInterval(260);
+    connect(m_pCalibDemoTimer, &QTimer::timeout, this, [this] {
+        static const Pose s_arrPoses[13] = {
+            { -4.0, -4.0, 0.0 }, { 0.0, -4.0, 0.0 }, { 4.0, -4.0, 0.0 },
+            { 4.0, 0.0, 0.0 },   { 0.0, 0.0, 0.0 },  { -4.0, 0.0, 0.0 },
+            { -4.0, 4.0, 0.0 },  { 0.0, 4.0, 0.0 },  { 4.0, 4.0, 0.0 },
+            { 0.0, 0.0, -2.0 },  { 0.0, 0.0, 0.0 },  { 0.0, 0.0, 2.0 },
+            { 0.0, 0.0, 0.0 }
+        };
+        if (m_nCalibDemoStep >= 13) {
+            m_pCalibDemoTimer->stop();
+            m_nCalibDemoStep = 0;
+            m_pScene->centerCalibMark();
+            return;
+        }
+        m_pScene->centerCalibMark();
+        m_pScene->stage()->movePoseRel(s_arrPoses[m_nCalibDemoStep]);
+        ++m_nCalibDemoStep;
+    });
+
     // ---------------- 信号 ----------------
+    connect(pBtnBoxInBox, &QPushButton::clicked, this, [this] {
+        m_pComboTargetShape->setCurrentIndex(static_cast<int>(MarkShape::HollowRect));
+        m_pComboObjectShape->setCurrentIndex(static_cast<int>(MarkShape::Rect));
+        m_pSpinTargetSize->setValue(6.0);
+        m_pSpinObjectSize->setValue(3.0);
+        onStyleChanged();
+    });
+    connect(pBtnRingInCircle, &QPushButton::clicked, this, [this] {
+        m_pComboTargetShape->setCurrentIndex(static_cast<int>(MarkShape::Ring));
+        m_pComboObjectShape->setCurrentIndex(static_cast<int>(MarkShape::Circle));
+        m_pSpinTargetSize->setValue(6.0);
+        m_pSpinObjectSize->setValue(3.0);
+        onStyleChanged();
+    });
+    connect(pBtnClassicCross, &QPushButton::clicked, this, [this] {
+        m_pComboTargetShape->setCurrentIndex(static_cast<int>(MarkShape::Cross));
+        m_pComboObjectShape->setCurrentIndex(static_cast<int>(MarkShape::LCorner));
+        m_pSpinTargetSize->setValue(0.0);
+        m_pSpinObjectSize->setValue(0.0);
+        onStyleChanged();
+    });
+    connect(pBtnOneClickAlign, &QPushButton::clicked, this, &AlignPage::onOneClickAlign);
+    connect(pBtnCalibDemo, &QPushButton::clicked, this, &AlignPage::onToggleCalibDemo);
+    connect(pBtnStageHome, &QPushButton::clicked, m_pScene->stage(), &Stage::home);
     connect(pBtnSingle, &QPushButton::clicked, this, [this] { m_pScene->applyPresetSingleCamera(); loadFromScene(); });
     connect(pBtnDual, &QPushButton::clicked, this, [this] { m_pScene->applyPresetDualCamera(); loadFromScene(); });
     connect(pBtnTriple, &QPushButton::clicked, this, [this] { m_pScene->applyPresetTripleCamera(); loadFromScene(); });
@@ -426,6 +506,9 @@ AlignPage::AlignPage(AlignScene* pScene, QWidget* pParent)
     connect(m_pComboObjectShape, qOverload<int>(&QComboBox::currentIndexChanged), this, &AlignPage::onStyleChanged);
     connect(m_pSpinMarkSize, qOverload<double>(&QDoubleSpinBox::valueChanged), this, &AlignPage::onStyleChanged);
     connect(m_pSpinLineWidth, qOverload<double>(&QDoubleSpinBox::valueChanged), this, &AlignPage::onStyleChanged);
+    // 20261105 ZJH 目标 / 对象尺寸改了即时生效 (与全局尺寸同一条路)
+    connect(m_pSpinTargetSize, qOverload<double>(&QDoubleSpinBox::valueChanged), this, &AlignPage::onStyleChanged);
+    connect(m_pSpinObjectSize, qOverload<double>(&QDoubleSpinBox::valueChanged), this, &AlignPage::onStyleChanged);
     connect(pBtnSetOffset, &QPushButton::clicked, this, &AlignPage::onSetOffset);
     connect(pBtnRandom, &QPushButton::clicked, this, &AlignPage::onRandomOffset);
     connect(pBtnPopCam, &QPushButton::clicked, this, &AlignPage::onPopoutCamera);
@@ -450,6 +533,14 @@ AlignPage::AlignPage(AlignScene* pScene, QWidget* pParent)
 AlignView* AlignPage::createView(int nCameraIndex, QWidget* pParent)
 {
     auto* pView = new AlignView(m_pScene, nCameraIndex, pParent);
+    // 20261106 ZJH 视图鼠标直接拖拽对象 Mark / Ctrl+滚轮旋转角度时同步回显右侧偏移输入框
+    connect(pView, &AlignView::interactiveOffsetChanged, this, [this] {
+        const Pose offset = m_pScene->objectOffset();
+        const QSignalBlocker b0(m_arrSpinOffset[0]), b1(m_arrSpinOffset[1]), b2(m_arrSpinOffset[2]);
+        m_arrSpinOffset[0]->setValue(offset.dX);
+        m_arrSpinOffset[1]->setValue(offset.dY);
+        m_arrSpinOffset[2]->setValue(offset.dThetaDeg);
+    });
     m_lstViews.append(pView);
     return pView;  // 返回新视图
 }
@@ -561,6 +652,9 @@ void AlignPage::loadFromScene()
     m_pComboObjectShape->setCurrentIndex(static_cast<int>(style.eObjectShape));
     m_pSpinMarkSize->setValue(style.dSize);
     m_pSpinLineWidth->setValue(style.dLineWidth);
+    const QSignalBlocker b19(m_pSpinTargetSize), b20(m_pSpinObjectSize);  // 20261105 ZJH 回显目标 / 对象尺寸 (不触发写回)
+    m_pSpinTargetSize->setValue(style.dTargetSize);
+    m_pSpinObjectSize->setValue(style.dObjectSize);
     const Pose offset = m_pScene->objectOffset();
     m_arrSpinOffset[0]->setValue(offset.dX);
     m_arrSpinOffset[1]->setValue(offset.dY);
@@ -576,7 +670,7 @@ void AlignPage::loadFromScene()
     m_pChkShowTarget->setChecked(display.bShowTarget);
     m_pChkShowObject->setChecked(display.bShowObject);
     m_pChkCalibMark->setChecked(display.bShowCalibMark);
-    m_pComboCalibShape->setCurrentIndex(std::clamp(display.nCalibShape, 0, 4));
+    m_pComboCalibShape->setCurrentIndex(std::clamp(display.nCalibShape, 0, kMarkShapeCount - 1));  // 20261105 ZJH 上界跟图形总数
     m_pSpinCalibSize->setValue(display.dCalibSize);
     m_pSpinCalibLw->setValue(display.dCalibLineWidth);
     m_pSpinCalibOffX->setValue(display.dCalibOffsetX);
@@ -633,6 +727,8 @@ void AlignPage::onStyleChanged()
     style.eObjectShape = static_cast<MarkShape>(m_pComboObjectShape->currentIndex());
     style.dSize = m_pSpinMarkSize->value();
     style.dLineWidth = m_pSpinLineWidth->value();
+    style.dTargetSize = m_pSpinTargetSize->value();  // 20261105 ZJH 0 = 跟全局
+    style.dObjectSize = m_pSpinObjectSize->value();  // 20261105 ZJH 0 = 跟全局
     m_pScene->setStyle(style);
 }
 
@@ -648,6 +744,59 @@ void AlignPage::onRandomOffset()
     m_arrSpinOffset[0]->setValue(offset.dX);
     m_arrSpinOffset[1]->setValue(offset.dY);
     m_arrSpinOffset[2]->setValue(offset.dThetaDeg);
+}
+
+void AlignPage::onOneClickAlign()
+{
+    const AlignResidual res = m_pScene->residual();
+    if (!res.bValid) {
+        return;
+    }
+    const std::vector<MarkPair> vecMarks = m_pScene->marks();
+    if (vecMarks.empty()) {
+        return;
+    }
+    // 20261106 ZJH 计算当前对象 Mark 质心与目标 Mark 质心
+    QPointF ptObj(0.0, 0.0), ptTgt(0.0, 0.0);
+    for (int i = 0; i < static_cast<int>(vecMarks.size()); ++i) {
+        ptObj += m_pScene->objectMarkWorld(i).ptPos;
+        ptTgt += QPointF(vecMarks[i].dTargetX, vecMarks[i].dTargetY);
+    }
+    const double dInvN = 1.0 / static_cast<double>(vecMarks.size());
+    ptObj *= dInvN;
+    ptTgt *= dInvN;
+
+    Stage* pStage = m_pScene->stage();
+    const Pose poseCmd = pStage->commandedPose();
+    const QPointF ptRcCur = pStage->rotCenter() + QPointF(poseCmd.dX, poseCmd.dY);
+    const double dDTheta = -res.dThetaDeg;
+    const double dRad = dDTheta * (3.14159265358979323846 / 180.0);
+    const double dCos = std::cos(dRad);
+    const double dSin = std::sin(dRad);
+    const QPointF ptRel = ptObj - ptRcCur;
+    const QPointF ptRotated = ptRcCur + QPointF(ptRel.x() * dCos - ptRel.y() * dSin,
+                                                ptRel.x() * dSin + ptRel.y() * dCos);
+    const double dDx = ptTgt.x() - ptRotated.x();
+    const double dDy = ptTgt.y() - ptRotated.y();
+    pStage->movePoseRel(Pose{ dDx, dDy, dDTheta });
+}
+
+void AlignPage::onToggleCalibDemo()
+{
+    if (!m_pCalibDemoTimer) {
+        return;
+    }
+    if (m_pCalibDemoTimer->isActive()) {
+        m_pCalibDemoTimer->stop();
+        m_nCalibDemoStep = 0;
+        m_pScene->centerCalibMark();
+    } else {
+        m_nCalibDemoStep = 0;
+        if (!m_pChkCalibMark->isChecked()) {
+            m_pChkCalibMark->setChecked(true);
+        }
+        m_pCalibDemoTimer->start();
+    }
 }
 
 void AlignPage::onPopoutCamera()

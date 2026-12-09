@@ -133,7 +133,7 @@ std::vector<MarkPair> marksFromJson(const QJsonArray& arr)
 // 20261024 ZJH 整数 → Mark 图形 (越界取默认)
 MarkShape toMarkShape(int nValue, MarkShape eDefault)
 {
-    return (nValue >= 0 && nValue <= 4) ? static_cast<MarkShape>(nValue) : eDefault;
+    return (nValue >= 0 && nValue < kMarkShapeCount) ? static_cast<MarkShape>(nValue) : eDefault;  // 20261105 ZJH 上界跟图形总数
 }
 
 }  // namespace
@@ -186,6 +186,9 @@ bool load(const QString& strPath, AppSettings& s, QString& strErr)
     s.markStyle.eObjectShape = toMarkShape(style.value("objectShape").toInt(-1), s.markStyle.eObjectShape);
     s.markStyle.dSize = style.value("size").toDouble(s.markStyle.dSize);
     s.markStyle.dLineWidth = style.value("lineWidth").toDouble(s.markStyle.dLineWidth);
+    // 20261105 ZJH 目标 / 对象各自尺寸: 老配置没有这两个键 → 0 (跟全局), 画法与老版本逐位一致
+    s.markStyle.dTargetSize = style.value("targetSize").toDouble(s.markStyle.dTargetSize);
+    s.markStyle.dObjectSize = style.value("objectSize").toDouble(s.markStyle.dObjectSize);
 
     const QJsonObject pick = root.value("pickScene").toObject();
     s.pickConfig.dFieldW = pick.value("fieldW").toDouble(s.pickConfig.dFieldW);
@@ -211,7 +214,7 @@ bool load(const QString& strPath, AppSettings& s, QString& strErr)
     const QJsonObject alignDisp = root.value("alignDisplay").toObject();
     s.alignDisplay.bFixedScale = alignDisp.value("fixedScale").toBool(s.alignDisplay.bFixedScale);
     s.alignDisplay.dPxPerMm = alignDisp.value("pxPerMm").toDouble(s.alignDisplay.dPxPerMm);
-    s.alignDisplay.nCalibShape = std::clamp(alignDisp.value("calibShape").toInt(s.alignDisplay.nCalibShape), 0, 4);
+    s.alignDisplay.nCalibShape = std::clamp(alignDisp.value("calibShape").toInt(s.alignDisplay.nCalibShape), 0, kMarkShapeCount - 1);
     s.alignDisplay.dCalibSize = alignDisp.value("calibSize").toDouble(s.alignDisplay.dCalibSize);
     s.alignDisplay.dCalibLineWidth = alignDisp.value("calibLineWidth").toDouble(s.alignDisplay.dCalibLineWidth);
     s.alignDisplay.dCalibOffsetX = alignDisp.value("calibOffsetX").toDouble(s.alignDisplay.dCalibOffsetX);
@@ -222,7 +225,7 @@ bool load(const QString& strPath, AppSettings& s, QString& strErr)
     const QJsonObject pickDisp = root.value("pickDisplay").toObject();
     s.pickDisplay.bFixedScale = pickDisp.value("fixedScale").toBool(s.pickDisplay.bFixedScale);
     s.pickDisplay.dPxPerMm = pickDisp.value("pxPerMm").toDouble(s.pickDisplay.dPxPerMm);
-    s.pickDisplay.nCalibShape = std::clamp(pickDisp.value("calibShape").toInt(s.pickDisplay.nCalibShape), 0, 4);
+    s.pickDisplay.nCalibShape = std::clamp(pickDisp.value("calibShape").toInt(s.pickDisplay.nCalibShape), 0, kMarkShapeCount - 1);
     s.pickDisplay.dCalibSize = pickDisp.value("calibSize").toDouble(s.pickDisplay.dCalibSize);
     s.pickDisplay.dCalibLineWidth = pickDisp.value("calibLineWidth").toDouble(s.pickDisplay.dCalibLineWidth);
     s.pickDisplay.nCalibMount = std::clamp(pickDisp.value("calibMount").toInt(s.pickDisplay.nCalibMount), 0, 3);
@@ -251,6 +254,7 @@ bool load(const QString& strPath, AppSettings& s, QString& strErr)
 
     s.bViewYDown = ui.value("viewYDown").toBool(s.bViewYDown);
     s.nRegisterViewStart = ui.value("registerStart").toInt(s.nRegisterViewStart);
+
     // 20261108 ZJH 小窗模式; 没有 "mini" 节点 (旧配置) 时保留默认常用脚本
     const QJsonObject mini = root.value("mini").toObject();
     if (mini.contains("favorites")) {
@@ -279,7 +283,9 @@ bool save(const QString& strPath, const AppSettings& s, QString& strErr)
         { "cameras", camerasToJson(s.vecCameras) }, { "marks", marksToJson(s.vecMarks) },
         { "style", QJsonObject{ { "targetShape", static_cast<int>(s.markStyle.eTargetShape) },
                                 { "objectShape", static_cast<int>(s.markStyle.eObjectShape) },
-                                { "size", s.markStyle.dSize }, { "lineWidth", s.markStyle.dLineWidth } } } };
+                                { "size", s.markStyle.dSize }, { "lineWidth", s.markStyle.dLineWidth },
+                                // 20261105 ZJH 目标 / 对象各自尺寸 (0 = 跟全局)
+                                { "targetSize", s.markStyle.dTargetSize }, { "objectSize", s.markStyle.dObjectSize } } } };
     root["pickScene"] = QJsonObject{
         { "fieldW", s.pickConfig.dFieldW }, { "fieldH", s.pickConfig.dFieldH },
         { "shape", static_cast<int>(s.pickConfig.eShape) },

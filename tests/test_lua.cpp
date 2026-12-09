@@ -146,6 +146,9 @@ private slots:
     {
         // 20261025 ZJH 模拟视觉软件跑 FCLB 标定: 9 点平移 (步长 1mm) + 2 个旋转点 (±1°), 单位 0.001
         Fixture fx;
+        // 20261105 ZJH 本例核的是 CSV 里 Mark 的屏幕像素: 显式摆两对 Mark 目标 / 对象重合在 (∓20,0), 不依赖预设里对象错开多少
+        fx.alignScene.setMarks({ MarkPair{ QStringLiteral("Mark1"), 0, -20.0, 0.0, 0.0, -20.0, 0.0, 0.0 },
+                                 MarkPair{ QStringLiteral("Mark2"), 0, 20.0, 0.0, 0.0, 20.0, 0.0, 0.0 } });
         AlignDisplay disp;
         disp.bFixedScale = true;  // 开启固定比例, CSV 才有像素列
         disp.dPxPerMm = 10.0;

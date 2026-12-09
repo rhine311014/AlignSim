@@ -122,6 +122,14 @@ void drawMarkShape(QPainter& painter, int nShape, double dSize, double dLineWidt
         painter.drawLine(QPointF(-dHalf * 0.7, 0), QPointF(dHalf * 0.7, 0));
         painter.drawLine(QPointF(0, -dHalf * 0.7), QPointF(0, dHalf * 0.7));
         break;
+    case MarkShape::HollowRect:
+        // 20261105 ZJH 空心方框: 边长 = 尺寸, 线宽 = 线宽 (线压在边长上, 外沿多出半个线宽); 中间是空的, 对象小块放进去不遮挡
+        painter.drawRect(QRectF(-dHalf, -dHalf, dSize, dSize));
+        break;
+    case MarkShape::Ring:
+        // 20261105 ZJH 圆环: 直径 = 尺寸, 只描边不填充
+        painter.drawEllipse(QPointF(0, 0), dHalf, dHalf);
+        break;
     case MarkShape::Cross:
     default:
         // 20261024 ZJH 十字
@@ -180,6 +188,7 @@ AlignView::AlignView(AlignScene* pScene, int nCameraIndex, QWidget* pParent)
     , m_nCameraIndex(nCameraIndex)
 {
     setMinimumSize(160, 120);
+    setMouseTracking(true);  // 20261106 ZJH 启用鼠标移动追踪, 实时显示世界/像素坐标
     // 20261024 ZJH 场景或平台变化时重绘 (信号可能来自脚本线程, 用排队连接回到界面线程)
     connect(m_pScene, &AlignScene::changed, this, qOverload<>(&QWidget::update), Qt::QueuedConnection);
     connect(m_pScene->stage(), &Stage::changed, this, qOverload<>(&QWidget::update), Qt::QueuedConnection);
@@ -317,7 +326,7 @@ void AlignView::paintEvent(QPaintEvent*)
     // 20261024 ZJH 画目标 Mark (固定, 纯黑 #000000, 可单独隐藏)
     if (display.bShowTarget) {
         for (const MarkPair& mark : vecMarks) {
-            const double dSz = mark.dSize > 0.0 ? mark.dSize : style.dSize;
+            const double dSz = markDrawSize(mark, style, true);   // 20261105 ZJH 目标尺寸 (该对单独 > 目标尺寸 > 全局)
             const double dLw = mark.dLineWidth > 0.0 ? mark.dLineWidth : style.dLineWidth;
             painter.save();
             mapper.applyLocalFrame(painter, QPointF(mark.dTargetX, mark.dTargetY), mark.dTargetAngle);
@@ -336,7 +345,7 @@ void AlignView::paintEvent(QPaintEvent*)
         const QColor cObj = (!bCameraMode && display.bShowTarget) ? s_colorObjectDual : s_colorObject;
         for (int i = 0; i < static_cast<int>(vecMarks.size()); ++i) {
             const MarkPair& mark = vecMarks[i];
-            const double dSz = mark.dSize > 0.0 ? mark.dSize : style.dSize;
+            const double dSz = markDrawSize(mark, style, false);  // 20261105 ZJH 对象尺寸 (该对单独 > 对象尺寸 > 全局)
             const double dLw = mark.dLineWidth > 0.0 ? mark.dLineWidth : style.dLineWidth;
             const MarkWorldPose obj = m_pScene->objectMarkWorld(i);
             painter.save();
@@ -421,10 +430,64 @@ void AlignView::paintEvent(QPaintEvent*)
             painter.drawLine(ptRc - QPointF(0, 9), ptRc + QPointF(0, 9));
             painter.drawText(ptRc + QPointF(7, 13), QStringLiteral("旋转中心"));
         }
+
+        // 20261106 ZJH 右键拖拽两点测距与测角标尺 (仅在全局视图且开启显示平台时绘制)
+        if (m_bMeasuring && display.bShowStage) {
+            const QPointF ptA = mapper.toScreen(m_ptRulerStartWorld);
+            const QPointF ptB = mapper.toScreen(m_ptRulerEndWorld);
+            const double dDx = m_ptRulerEndWorld.x() - m_ptRulerStartWorld.x();
+            const double dDy = m_ptRulerEndWorld.y() - m_ptRulerStartWorld.y();
+            const double dLen = std::hypot(dDx, dDy);
+            const double dAng = std::atan2(dDy, dDx) * 180.0 / 3.14159265358979323846;
+            painter.save();
+            painter.setPen(QPen(QColor(14, 165, 233), 2.0, Qt::DashLine));
+            painter.drawLine(ptA, ptB);
+            painter.setPen(QPen(QColor(2, 132, 199), 2.0));
+            painter.setBrush(Qt::white);
+            painter.drawEllipse(ptA, 4.0, 4.0);
+            painter.drawEllipse(ptB, 4.0, 4.0);
+            const QString strRuler = QStringLiteral("测距 L=%1 mm (ΔX=%2, ΔY=%3, ∠=%4°)")
+                                         .arg(dLen, 0, 'f', 3).arg(dDx, 0, 'f', 3).arg(dDy, 0, 'f', 3).arg(dAng, 0, 'f', 2);
+            const QPointF ptMid = (ptA + ptB) * 0.5 + QPointF(0, -14);
+            painter.setPen(QColor(15, 23, 42));
+            painter.drawText(QRectF(ptMid - QPointF(150, 12), QSizeF(300, 24)), Qt::AlignCenter, strRuler);
+            painter.restore();
+        }
+
         painter.setPen(QColor(71, 85, 105));
+        if (m_bHasHover) {
+            painter.drawText(rect().adjusted(8, 4, -8, -6), Qt::AlignLeft | Qt::AlignBottom,
+                             QStringLiteral("鼠标: 世界 (%1, %2) mm  |  屏幕 (%3, %4) px  (左键拖Mark调偏差 / Ctrl+滚轮调角 / 右键拖标尺)")
+                                 .arg(m_ptHoverWorld.x(), 0, 'f', 3).arg(m_ptHoverWorld.y(), 0, 'f', 3)
+                                 .arg(m_ptHoverScreen.x(), 0, 'f', 0).arg(m_ptHoverScreen.y(), 0, 'f', 0));
+        }
         painter.drawText(rect().adjusted(8, 4, -8, -6), Qt::AlignRight | Qt::AlignBottom,
-                         QStringLiteral("黑白相机高对比模式 (白底#FFFFFF / 黑标#000000)  |  比例 %1 px/mm").arg(mapper.scale(), 0, 'f', 2));
+                         QStringLiteral("黑白相机高对比 (白底#FFFFFF / 黑标#000000)  |  比例 %1 px/mm").arg(mapper.scale(), 0, 'f', 2));
     }
+}
+
+WorldViewMapper AlignView::currentMapper() const
+{
+    const std::vector<AlignCamera> vecCams = m_pScene->cameras();
+    const AlignDisplay display = m_pScene->display();
+    const bool bCameraMode = m_nCameraIndex >= 0 && m_nCameraIndex < static_cast<int>(vecCams.size());
+    WorldViewMapper mapper;
+    if (display.bFixedScale) {
+        const QPointF ptCenter = bCameraMode
+            ? QPointF(vecCams[m_nCameraIndex].dCenterX, vecCams[m_nCameraIndex].dCenterY)
+            : worldRect().center();
+        mapper.setupFixed(ptCenter, display.dPxPerMm, rect(), display.bYDown);
+    } else {
+        QRectF rcW = worldRect();
+        if (m_dZoom != 1.0 || !m_ptPanWorld.isNull()) {
+            const QPointF ptCenter = rcW.center() + m_ptPanWorld;
+            const double dW = rcW.width() / m_dZoom;
+            const double dH = rcW.height() / m_dZoom;
+            rcW = QRectF(ptCenter.x() - dW / 2.0, ptCenter.y() - dH / 2.0, dW, dH);
+        }
+        mapper.setup(rcW, rect(), display.bYDown);
+    }
+    return mapper;
 }
 
 void AlignView::wheelEvent(QWheelEvent* pEvent)
@@ -432,6 +495,16 @@ void AlignView::wheelEvent(QWheelEvent* pEvent)
     const bool bCameraMode = m_nCameraIndex >= 0 && m_nCameraIndex < static_cast<int>(m_pScene->cameras().size());
     if (bCameraMode && m_pScene->display().bFixedScale) {
         pEvent->ignore();
+        return;
+    }
+    // 20261106 ZJH 按住 Ctrl 滚轮: 直接微调对象来料偏差角度 Δθ (每格 ±0.25°), 方便交互测试旋转对位
+    if (pEvent->modifiers() & Qt::ControlModifier) {
+        Pose offset = m_pScene->objectOffset();
+        const double dStep = pEvent->angleDelta().y() > 0 ? 0.25 : -0.25;
+        offset.dThetaDeg = normalizeDeg(offset.dThetaDeg + dStep);
+        m_pScene->setObjectOffset(offset);
+        emit interactiveOffsetChanged();
+        pEvent->accept();
         return;
     }
     const double dFactor = pEvent->angleDelta().y() > 0 ? 1.15 : (1.0 / 1.15);
@@ -442,6 +515,35 @@ void AlignView::wheelEvent(QWheelEvent* pEvent)
 void AlignView::mousePressEvent(QMouseEvent* pEvent)
 {
     const bool bCameraMode = m_nCameraIndex >= 0 && m_nCameraIndex < static_cast<int>(m_pScene->cameras().size());
+    const WorldViewMapper mapper = currentMapper();
+    const QPointF ptWorld = mapper.toWorld(pEvent->position());
+
+    // 20261106 ZJH 全局模式下: 右键拖拽启用两点测距标尺
+    if (!bCameraMode && pEvent->button() == Qt::RightButton && m_pScene->display().bShowStage) {
+        m_bMeasuring = true;
+        m_ptRulerStartWorld = ptWorld;
+        m_ptRulerEndWorld = ptWorld;
+        update();
+        return;
+    }
+
+    // 20261106 ZJH 全局模式下: 左键点中某个对象 Mark 附近 → 直接拖拽调节来料偏差 (dX, dY)
+    if (!bCameraMode && pEvent->button() == Qt::LeftButton && m_pScene->display().bShowObject) {
+        const std::vector<MarkPair> vecMarks = m_pScene->marks();
+        const MarkStyle style = m_pScene->style();
+        for (int i = 0; i < static_cast<int>(vecMarks.size()); ++i) {
+            const MarkWorldPose objPose = m_pScene->objectMarkWorld(i);
+            const double dHitR = std::max(3.0, markDrawSize(vecMarks[i], style, false) * 0.75);
+            if (std::hypot(ptWorld.x() - objPose.ptPos.x(), ptWorld.y() - objPose.ptPos.y()) <= dHitR) {
+                m_bDraggingObj = true;
+                m_ptDragStartWorld = ptWorld;
+                const Pose off = m_pScene->objectOffset();
+                m_ptDragStartOffset = QPointF(off.dX, off.dY);
+                return;
+            }
+        }
+    }
+
     if (!(bCameraMode && m_pScene->display().bFixedScale)
         && (pEvent->button() == Qt::LeftButton || pEvent->button() == Qt::MiddleButton || pEvent->button() == Qt::RightButton)) {
         m_bPanning = true;
@@ -451,16 +553,32 @@ void AlignView::mousePressEvent(QMouseEvent* pEvent)
 
 void AlignView::mouseMoveEvent(QMouseEvent* pEvent)
 {
+    const WorldViewMapper mapper = currentMapper();
+    m_bHasHover = true;
+    m_ptHoverScreen = pEvent->position();
+    m_ptHoverWorld = mapper.toWorld(m_ptHoverScreen);
+
+    if (m_bMeasuring) {
+        m_ptRulerEndWorld = m_ptHoverWorld;
+        update();
+        return;
+    }
+    if (m_bDraggingObj) {
+        const QPointF ptDelta = m_ptHoverWorld - m_ptDragStartWorld;
+        Pose off = m_pScene->objectOffset();
+        off.dX = m_ptDragStartOffset.x() + ptDelta.x();
+        off.dY = m_ptDragStartOffset.y() + ptDelta.y();
+        m_pScene->setObjectOffset(off);
+        emit interactiveOffsetChanged();
+        return;
+    }
     if (!m_bPanning) {
+        if (m_nCameraIndex < 0) {
+            update();  // 刷新底部实时鼠标坐标
+        }
         return;
     }
     const AlignDisplay display = m_pScene->display();
-    WorldViewMapper mapper;
-    QRectF rcW = worldRect();
-    const double dW = rcW.width() / m_dZoom;
-    const double dH = rcW.height() / m_dZoom;
-    rcW = QRectF(rcW.center().x() - dW / 2.0, rcW.center().y() - dH / 2.0, dW, dH);
-    mapper.setup(rcW, rect(), display.bYDown);
     const QPointF ptDeltaPx = pEvent->position() - m_ptLastMouse;
     m_ptLastMouse = pEvent->position();
     if (mapper.scale() > 1e-6) {
@@ -473,6 +591,18 @@ void AlignView::mouseMoveEvent(QMouseEvent* pEvent)
 void AlignView::mouseReleaseEvent(QMouseEvent*)
 {
     m_bPanning = false;
+    m_bDraggingObj = false;
+    if (m_bMeasuring) {
+        m_bMeasuring = false;
+        update();
+    }
+}
+
+void AlignView::leaveEvent(QEvent* pEvent)
+{
+    m_bHasHover = false;
+    update();
+    QWidget::leaveEvent(pEvent);
 }
 
 void AlignView::mouseDoubleClickEvent(QMouseEvent* pEvent)
@@ -515,7 +645,7 @@ QImage renderAlignSnapshot(AlignScene* pScene, int nCameraIndex, const QSize& sz
     const MarkStyle style = pScene->style();
     if (display.bShowTarget) {
         for (const MarkPair& mark : vecMarks) {
-            const double dSz = mark.dSize > 0.0 ? mark.dSize : style.dSize;
+            const double dSz = markDrawSize(mark, style, true);   // 20261105 ZJH 目标尺寸 (该对单独 > 目标尺寸 > 全局)
             const double dLw = mark.dLineWidth > 0.0 ? mark.dLineWidth : style.dLineWidth;
             painter.save();
             mapper.applyLocalFrame(painter, QPointF(mark.dTargetX, mark.dTargetY), mark.dTargetAngle);
@@ -526,7 +656,7 @@ QImage renderAlignSnapshot(AlignScene* pScene, int nCameraIndex, const QSize& sz
     if (display.bShowObject) {
         for (int i = 0; i < static_cast<int>(vecMarks.size()); ++i) {
             const MarkPair& mark = vecMarks[i];
-            const double dSz = mark.dSize > 0.0 ? mark.dSize : style.dSize;
+            const double dSz = markDrawSize(mark, style, false);  // 20261105 ZJH 对象尺寸 (该对单独 > 对象尺寸 > 全局)
             const double dLw = mark.dLineWidth > 0.0 ? mark.dLineWidth : style.dLineWidth;
             const MarkWorldPose obj = pScene->objectMarkWorld(i);
             painter.save();

@@ -82,6 +82,20 @@ add_custom_command(TARGET AlignSim POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory
         "${CMAKE_SOURCE_DIR}/scripts" "$<TARGET_FILE_DIR:AlignSim>/scripts")
 
+# 20261209 ZJH 构建后部署 Qt 运行库到 exe 旁边, 不再依赖系统 PATH 上的 Qt (6.10.1 已卸载, PATH 残留会让 exe 起不来)
+get_target_property(s_qmakeLocation Qt6::qmake IMPORTED_LOCATION)  # qmake 路径, windeployqt 与它同目录
+get_filename_component(s_qtBinDir "${s_qmakeLocation}" DIRECTORY)  # Qt bin 目录
+find_program(WINDEPLOYQT_EXE windeployqt HINTS "${s_qtBinDir}" NO_DEFAULT_PATH)
+if(WINDEPLOYQT_EXE)
+    # 20261209 ZJH 只部署 AlignSim 需要的模块, 不拷翻译/编译器运行库 (本机已装 VC 运行库)
+    add_custom_command(TARGET AlignSim POST_BUILD
+        COMMAND "${WINDEPLOYQT_EXE}" --no-translations --no-compiler-runtime --no-system-d3d-compiler
+                --no-opengl-sw "$<TARGET_FILE:AlignSim>"
+        COMMENT "windeployqt AlignSim")
+else()
+    message(WARNING "windeployqt not found in ${s_qtBinDir}; AlignSim needs Qt on PATH to run")
+endif()
+
 # 20261024 ZJH 单元测试 (Qt Test, 正式回归套件)
 enable_testing()
 foreach(testName test_protocols test_kinematics test_stage test_scenes test_lua test_board test_datamatrix)
@@ -95,6 +109,11 @@ add_executable(test_minipanel tests/test_minipanel.cpp
 target_include_directories(test_minipanel PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(test_minipanel PRIVATE Qt6::Widgets Qt6::Test)
 add_test(NAME test_minipanel COMMAND test_minipanel)
+# 20261209 ZJH 测试进程从 Qt bin 目录加载 Qt DLL (前置到 PATH, 不受系统 PATH 残留的旧版本 Qt 影响)
+get_property(s_allTests DIRECTORY PROPERTY TESTS)
+set_tests_properties(${s_allTests} PROPERTIES
+    ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${s_qtBinDir}"
+    ENVIRONMENT "QT_PLUGIN_PATH=${s_qtBinDir}/../plugins")
 # 20261025 ZJH Lua 测试直接加载源码目录的脚本 (握手公共库)
 target_compile_definitions(test_lua PRIVATE ALIGNSIM_SCRIPTS_DIR="${CMAKE_SOURCE_DIR}/scripts")
 add_custom_command(TARGET test_lua POST_BUILD
