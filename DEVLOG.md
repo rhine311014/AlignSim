@@ -2,6 +2,12 @@
 
 ## [2026-12-09]
 
+### 07:02 - 合入观微脚本审查修复
+- **修改文件**: `scripts/观微_握手.lua`, `src/comm/PlcServer.h/.cpp`, `src/script/LuaEngine.cpp`, `tests/test_lua.cpp`, `tests/test_protocols.cpp`, `联调说明.md` (来自分支 claude/review-fixes-1126)
+- **修改类型**: 合并
+- **修改内容**: 用户要求合入 7d14282 (观微握手脚本超时后清触发; 客户端模式线程安全与畸形应答; 寄存器接口越界报错), 无冲突; 合并后全量编译 0 警告, ctest 8/8。另按用户要求把 Quartz 脚本、`tools/`、`现场工具/` 移到回收站 (未提交过)
+- **关联功能**: 观微联调
+
 ### 06:32 - 握手改按枢视协议 v0.2
 - **修改文件**: `scripts/lib/pivot.lua` (新增), `scripts/lib/handshake.lua` (删除), `scripts/标定_FCLB_对位平台.lua`, `scripts/标定_FCLB_拾取头.lua`, `scripts/标定_FCLB_双爪拾取头.lua`, `scripts/对位_FAAL.lua`, `scripts/对位_FAAC.lua`, `scripts/大视野拾取.lua`, `scripts/lib/verify.lua`, `scripts/验证_重复性.lua`, `scripts/验证_精度.lua` (修改), `scripts/枢视_复位.lua`, `scripts/枢视_检测.lua`, `scripts/枢视_产品ID.lua`, `scripts/枢视_双工位同时触发.lua`, `scripts/枢视_心跳监视.lua` (新增), `src/gui/RegisterTableWidget.cpp`, `src/script/LuaEngine.h`, `tests/test_lua.cpp`, `联调说明.md`
 - **修改类型**: 新增 / 修改 / 删除
