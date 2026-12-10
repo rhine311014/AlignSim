@@ -395,6 +395,86 @@ private slots:
         QVERIFY2(bFinishedOk, qPrintable(strFinishErr));
     }
 
+    // 20261210 ZJH 拍完先放行: 视觉写状态 4 时 request 的 onShot 回调一次、ans.shotMs 早于 ans.ms; 没写 4 时为 nil
+    void pivotShotState()
+    {
+        Fixture fx;
+        FakeVision vision{ fx.bank, 100, 1000 };
+        bool bFinishedOk = false;
+        QString strFinishErr;
+        connect(&fx.engine, &LuaEngine::scriptFinished, &fx.engine,
+                [&](const QString&, bool b, const QString& e) { bFinishedOk = b; strFinishErr = e; }, Qt::DirectConnection);
+        QString strErr;
+        QVERIFY(fx.engine.start(QStringLiteral("shot"),
+                                "local pv = require('pivot')\n"
+                                "local st = pv.station{ beatMs = 0 }\n"
+                                "local nCalls, nShot = 0, nil\n"
+                                "local ans, err = st:request(pv.CMD.FINS, { onShot = function(ms) nCalls = nCalls + 1 nShot = ms end })\n"
+                                "assert(ans and ans.code == 1, err)\n"
+                                "assert(nCalls == 1 and ans.shotMs == nShot and ans.shotMs <= ans.ms, 'shot')\n"
+                                "assert(pv.STATE.SHOT == 4 and pv.STATE_TEXT[4] == '已拍完')\n"
+                                "ans, err = st:request(pv.CMD.FINS, { onShot = function() error('不该回调') end })\n"
+                                "assert(ans and ans.shotMs == nil, err)\n", strErr));
+        // 20261210 ZJH 第 1 单: 忙 → 已拍完 (保持 150 ms, 期间多次重写同一个值, 只回调一次) → 回复 → 空闲
+        QVERIFY(waitFor([&] { return vision.pending(86); }));
+        fx.bank.setInt32(vision.hs(15), 2);
+        QThread::msleep(30);
+        for (int i = 0; i < 3; ++i) {
+            fx.bank.setInt32(vision.hs(15), 4);
+            QThread::msleep(50);
+        }
+        vision.reply(86, 1, 0, {});
+        fx.bank.setInt32(vision.hs(15), 1);
+        // 20261210 ZJH 第 2 单: 视觉没开放行, 只有忙
+        QVERIFY(waitFor([&] { return vision.pending(86); }));
+        fx.bank.setInt32(vision.hs(15), 2);
+        QThread::msleep(50);
+        vision.reply(86, 1, 0, {});
+        fx.bank.setInt32(vision.hs(15), 1);
+        QVERIFY(fx.engine.waitForDone(3000));
+        QVERIFY2(bFinishedOk, qPrintable(strFinishErr));
+    }
+
+    // 20261210 ZJH 枢视_拍完放行.lua: 视觉拍 30 ms、算 80 ms, 换料 100 ms; 放行轮节拍明显短于不放行轮, 每件都看到 4
+    void pivotReleaseOnShotScript()
+    {
+        Fixture fx;
+        FakeVision vision{ fx.bank, 100, 1000 };
+        QFile fileScript(QString::fromUtf8(ALIGNSIM_SCRIPTS_DIR) + QStringLiteral("/枢视_拍完放行.lua"));
+        QVERIFY(fileScript.open(QIODevice::ReadOnly));
+        // 20261210 ZJH 前面拼参数 (4 件、换料 100 ms、不查心跳), 后面拼断言 (脚本把两轮统计留在全局 RS_RESULT)
+        const QString strCode = QStringLiteral("RS_COUNT = 4 RS_MECH = 100 RS_BEAT = 0\n") + QString::fromUtf8(fileScript.readAll())
+                                + QStringLiteral("\nlocal r = RS_RESULT\n"
+                                                 "assert(r.off and r.on, 'rounds')\n"
+                                                 "assert(r.on.shotCount == 4 and r.off.shotCount == 4, 'shot count')\n"
+                                                 "assert(r.on.takt < r.off.takt - 40, string.format('takt %.1f vs %.1f', r.on.takt, r.off.takt))\n");
+        bool bFinishedOk = false;
+        QString strFinishErr;
+        connect(&fx.engine, &LuaEngine::scriptFinished, &fx.engine,
+                [&](const QString&, bool b, const QString& e) { bFinishedOk = b; strFinishErr = e; }, Qt::DirectConnection);
+        fx.bank.setInt32(vision.hs(8), 1);   // 运行位
+        fx.bank.setInt32(vision.hs(15), 1);  // 空闲
+        QString strErr;
+        QVERIFY2(fx.engine.start(QStringLiteral("release"), strCode, strErr), qPrintable(strErr));
+        // 20261210 ZJH 扮演开了放行的视觉, 直到脚本结束
+        QElapsedTimer timer;
+        timer.start();
+        while (fx.engine.isRunning(QStringLiteral("release")) && timer.elapsed() < 10000) {
+            if (!vision.pending(86)) {
+                QThread::msleep(2);
+                continue;
+            }
+            fx.bank.setInt32(vision.hs(15), 2);  // 忙: 拍图
+            QThread::msleep(30);
+            fx.bank.setInt32(vision.hs(15), 4);  // 已拍完: 计算
+            QThread::msleep(80);
+            vision.reply(86, 1, 0, {});
+            fx.bank.setInt32(vision.hs(15), 1);  // 回空闲
+        }
+        QVERIFY(fx.engine.waitForDone(3000));
+        QVERIFY2(bFinishedOk, qPrintable(strFinishErr));
+    }
+
     void pivotPickAndResultArea()
     {
         Fixture fx;
