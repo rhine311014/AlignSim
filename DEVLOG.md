@@ -1,5 +1,13 @@
 # 开发记录
 
+## [2026-12-10]
+
+### 03:15 - 枢视工位状态 4「已拍完」与放行对比脚本
+- **修改文件**: `scripts/lib/pivot.lua`, `scripts/枢视_拍完放行.lua` (新增), `tests/test_lua.cpp`, `联调说明.md`
+- **修改类型**: 新增 / 修改
+- **修改内容**: pivot.lua 工位状态加 4 已拍完 (STATE.SHOT / STATE_TEXT); Station:wait / request 加 opt.onShot(ms), 等回复期间第一次看到 4 时回调一次, ans.shotMs 记发出到拍完的毫秒 (没看到为 nil); 新脚本 枢视_拍完放行 连续检测 N 件, 模拟换料时间, 对比「回复后换料」和「见 4 就换料」的平均节拍 (参数可用全局 RS_* 覆盖, 结果留在 RS_RESULT); test_lua 加 pivotShotState / pivotReleaseOnShotScript; 联调说明加 5a 节「拍完先放行」, 地址表工位状态补 4
+- **关联功能**: 枢视协议 v0.6「拍完先放行」(枢视端待多机分支合入 main 后实现)
+
 ## [2026-12-09]
 
 ### 08:05 - W 区单独存储，一键铺满目标屏

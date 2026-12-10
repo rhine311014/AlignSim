@@ -13,6 +13,8 @@
 --   local st = pv.station{ no = 1 }                          -- 工位 1: 握手 D100, 结果 D1000
 --   local ok, nMoves, msg = st:run{ cmd = pv.CMD.FCLB, record = true, name = "FCLB" }
 --   local ans = st:request(pv.CMD.FINS, { p1 = 0 })           -- 一问一答 (不走移动循环)
+--   local ans = st:request(pv.CMD.FINS, { onShot = function(ms) Log("拍完 " .. ms) end })
+--                                                             -- 20261210 ZJH 等回复期间看到状态 4 (已拍完) 时回调一次, ans.shotMs = 发出到拍完的毫秒
 --
 -- 工位设置 (pv.station 的参数, 都有默认值, 与枢视「工位通信」页一一对应):
 --   no         工位号 (默认 1)
@@ -63,8 +65,9 @@ M.CMD = {
 M.REPLY = { OK = 1, MOVE = 2, NG = 3 }
 
 -- 20261209 ZJH 工位状态 (H+30)
-M.STATE = { NOT_READY = 0, IDLE = 1, BUSY = 2, ALARM = 3 }
-M.STATE_TEXT = { [0] = "未就绪", [1] = "空闲", [2] = "忙", [3] = "报警" }
+-- 20261210 ZJH 加 4 已拍完 (枢视工位开了「拍完先放行」时, 检测 86 / 读码 97 的图拍完、还在算时写 4, 回复后回 1)
+M.STATE = { NOT_READY = 0, IDLE = 1, BUSY = 2, ALARM = 3, SHOT = 4 }
+M.STATE_TEXT = { [0] = "未就绪", [1] = "空闲", [2] = "忙", [3] = "报警", [4] = "已拍完" }
 
 -- 20261209 ZJH NG 原因码 (H+26) 中文说明, 写日志用
 M.REASON_TEXT = {
@@ -327,14 +330,25 @@ function Station:waitAnsCleared(nTimeoutMs)
 end
 
 -- 20261209 ZJH 等回复; 返回 ans 表或 nil, msg (超时 / 心跳停 / 被停止)
-function Station:wait(nTimeoutMs)
+-- 20261210 ZJH opt.onShot(ms): 等回复期间第一次看到工位状态 4 (已拍完) 时调用, ms = 发出请求到看到 4 的毫秒;
+--             ans.shotMs 记同一个值 (没看到 4 为 nil: 视觉没开「拍完先放行」、不适用的指令或拍图失败)
+function Station:wait(nTimeoutMs, opt)
     nTimeoutMs = nTimeoutMs or self.timeoutMs
+    opt = opt or {}
     local t0 = TickMs()
+    local nShotMs = nil  -- 20261210 ZJH 看到已拍完的时刻 (相对发出请求)
     self.lastBeat = nil
     while IsLoopValid() do
         if self:answered() then
             sleep(1)  -- 视觉最后才置回复触发, 前面的项已写全; 留 1ms 给通信线程把同批写入落完
-            return self:collect()
+            local ans = self:collect()
+            ans.shotMs = nShotMs  -- 20261210 ZJH 没看到 4 时为 nil
+            return ans
+        end
+        -- 20261210 ZJH 已拍完: 只回调一次 (心跳每秒重写状态, 4 会一直保持到回复)
+        if nShotMs == nil and self:getHs(HS.STATE) == M.STATE.SHOT then
+            nShotMs = TickMs() - (self.sentTick or t0)
+            if opt.onShot then opt.onShot(nShotMs) end
         end
         if not self:beatAlive() then
             return nil, string.format("工位%d 视觉心跳 %d ms 没翻转 (视觉死机 / 断线)", self.no, self.beatMs)
@@ -359,7 +373,7 @@ function Station:request(nCmd, opt)
         self:setHs(HS.ANS, 0)  -- 清上一轮残留的回复触发 (否则视觉不接新单)
     end
     self:send(nCmd, opt)
-    local ans, msg = self:wait(opt.timeoutMs)
+    local ans, msg = self:wait(opt.timeoutMs, opt)  -- 20261210 ZJH 透传 onShot
     if not ans then
         self:setHs(HS.TRIG, 0)
         return nil, msg
