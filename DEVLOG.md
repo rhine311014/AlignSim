@@ -1,5 +1,12 @@
 # 开发记录
 
+## [2026-12-11]
+
+### 13:00 - Qt 切到 6.12.1
+- **修改文件**: `CMakePresets.json`
+- **修改类型**: 配置变更
+- **修改内容**: CMAKE_PREFIX_PATH 从 E:/DevelopmentTools/QT/6.12.0 改到 6.12.1；`cmake --preset vs2026 --fresh` 重新配置后全量重编 0 警告，ctest 8/8；windeployqt 部署到 exe 旁的 Qt6*d.dll 均为 6.12.1，去掉 PATH 里的 Qt 后 AlignSim 能正常启动
+
 ## [2026-12-09]
 
 ### 08:05 - W 区单独存储，一键铺满目标屏
