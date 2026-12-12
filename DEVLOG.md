@@ -1,11 +1,27 @@
 # 开发记录
 
+## [2026-12-12]
+
+### 19:45 - 合入拍完放行脚本 (claude/release-on-shot)
+- **修改文件**: `DEVLOG.md` (合并冲突, 两边记录都保留)
+- **修改类型**: 合并
+- **修改内容**: 用户要求合入 PR 4 (1b217fd: pivot.lua 工位状态 4、枢视_拍完放行.lua、test_lua 两例、联调说明 5a 节); 先把 main (c84a354 Qt 6.12.1) 合进分支, 只有 DEVLOG 冲突, 代码无冲突。枢视端「拍完先放行」(协议 v0.6) 已在枢视 main, 两边联调过 (不放行 678 ms/件, 放行 497 ms/件)。合并后未在 Qt 6.12.1 下重编重测 (改动只涉及 Lua 脚本和 test_lua, 与 CMakePresets 的改动互不相干)
+- **关联功能**: 枢视协议 v0.6「拍完先放行」
+
 ## [2026-12-11]
 
 ### 13:00 - Qt 切到 6.12.1
 - **修改文件**: `CMakePresets.json`
 - **修改类型**: 配置变更
 - **修改内容**: CMAKE_PREFIX_PATH 从 E:/DevelopmentTools/QT/6.12.0 改到 6.12.1；`cmake --preset vs2026 --fresh` 重新配置后全量重编 0 警告，ctest 8/8；windeployqt 部署到 exe 旁的 Qt6*d.dll 均为 6.12.1，去掉 PATH 里的 Qt 后 AlignSim 能正常启动
+
+## [2026-12-10]
+
+### 03:15 - 枢视工位状态 4「已拍完」与放行对比脚本
+- **修改文件**: `scripts/lib/pivot.lua`, `scripts/枢视_拍完放行.lua` (新增), `tests/test_lua.cpp`, `联调说明.md`
+- **修改类型**: 新增 / 修改
+- **修改内容**: pivot.lua 工位状态加 4 已拍完 (STATE.SHOT / STATE_TEXT); Station:wait / request 加 opt.onShot(ms), 等回复期间第一次看到 4 时回调一次, ans.shotMs 记发出到拍完的毫秒 (没看到为 nil); 新脚本 枢视_拍完放行 连续检测 N 件, 模拟换料时间, 对比「回复后换料」和「见 4 就换料」的平均节拍 (参数可用全局 RS_* 覆盖, 结果留在 RS_RESULT); test_lua 加 pivotShotState / pivotReleaseOnShotScript; 联调说明加 5a 节「拍完先放行」, 地址表工位状态补 4
+- **关联功能**: 枢视协议 v0.6「拍完先放行」(枢视端待多机分支合入 main 后实现)
 
 ## [2026-12-09]
 
