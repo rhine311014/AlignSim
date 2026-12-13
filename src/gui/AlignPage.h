@@ -14,6 +14,7 @@ class QComboBox;
 class QDoubleSpinBox;
 class QGridLayout;
 class QLabel;
+class QPushButton;
 class QSpinBox;
 class QTableWidget;
 class QTimer;
@@ -43,9 +44,13 @@ private slots:
     void refreshResidual();           // 刷新残差显示与标定真值
     void onDisplayChanged();          // 固定比例控件 → 场景显示配置
     void rebuildCameraViews();        // 按相机数量重建视图网格
+    void onProductChanged();          // 20261213 ZJH 测试产品控件 → 场景 (即时生效)
+    void onPresetTestProduct();       // 20261213 ZJH 测试产品预设
 
 private:
     AlignView* createView(int nCameraIndex, QWidget* pParent);  // 创建视图并登记 (统一 Y 轴设置)
+    void loadProductToUi();           // 20261213 ZJH 场景测试产品 → 控件 (屏蔽信号)
+    QPushButton* makeColorButton(const QString& strTitle, QWidget* pParent);  // 20261213 ZJH 颜色按钮 (点开 QColorDialog)
 
     AlignScene* m_pScene = nullptr;            // 场景 (不持有)
     AlignView* m_pMainView = nullptr;          // 20261026 ZJH 左侧单画面主视图
@@ -84,4 +89,19 @@ private:
     QTimer* m_pCalibDemoTimer = nullptr;       // 20261106 ZJH 九点标定动态演练定时器
     int m_nCalibDemoStep = 0;                  // 当前演练步序号
     bool m_bResidualDirty = false;             // 20261026 ZJH 页签不可见期间场景有变化, 待显示时刷新
+    // 20261213 ZJH 测试产品控件
+    QCheckBox* m_pChkProduct = nullptr;              // 启用测试产品
+    QDoubleSpinBox* m_pSpinProdW = nullptr;          // 宽 mm
+    QDoubleSpinBox* m_pSpinProdH = nullptr;          // 高 mm
+    QDoubleSpinBox* m_pSpinProdR = nullptr;          // 圆角半径 mm
+    QDoubleSpinBox* m_pSpinHoleDia = nullptr;        // 孔径 mm
+    QDoubleSpinBox* m_pSpinHoleX = nullptr;          // 孔心 X mm
+    QDoubleSpinBox* m_pSpinHoleY = nullptr;          // 孔心 Y mm
+    QDoubleSpinBox* m_pSpinTargetLw = nullptr;       // 目标细框线宽 mm
+    QDoubleSpinBox* m_arrSpinProdTarget[3] = {};     // 目标位姿 X / Y / θ
+    QDoubleSpinBox* m_arrSpinProdObject[3] = {};     // 对象原点位姿 X / Y / θ
+    QPushButton* m_pBtnColFill = nullptr;            // 填充色
+    QPushButton* m_pBtnColHole = nullptr;            // 孔色
+    QPushButton* m_pBtnColLine = nullptr;            // 目标框色
+    QLabel* m_pLabelProdHint = nullptr;              // 有效圆角提示
 };

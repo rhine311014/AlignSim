@@ -36,6 +36,7 @@ struct AppSettings {
     std::vector<AlignCamera> vecCameras;  // 对位相机 (空表示用默认预设)
     std::vector<MarkPair> vecMarks;       // 对位 Mark
     MarkStyle markStyle;                  // Mark 外观
+    TestProduct alignProduct;             // 20261213 ZJH 对位测试产品 (旧配置没有 → 不启用、默认值)
 
     PickSceneConfig pickConfig;  // 拾取场景
     AlignDisplay alignDisplay;   // 对位拍屏显示 (固定比例; Y 轴方向以 bViewYDown 为准)

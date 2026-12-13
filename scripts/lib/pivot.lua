@@ -376,6 +376,8 @@ end
 --   发 cmd → 视觉回 2 (回显 3) + 第 1 件目标 → PLC 走 → 发 3 (MMVA) → … → 视觉回 1 结束 / 回 3 NG
 --   对位不循环时视觉直接回 1 + 第 1 件目标: moveFinal (对位默认 true) 时 PLC 走到该目标
 -- 参数: cmd, p1~p3, record, name, settleMs (默认 100), timeoutMs, moveFinal, onMoved(nIndex)
+--       20261213 ZJH beforeShot(nSend) / afterShot(nSend, ans): 每次发请求 (首条指令和每次 MMVA) 前 / 收到回复后调用,
+--       用来拍照那一刻切换屏幕显示 (例: 只留对象); ans 失败时为 nil。不传时行为与原来一字不差
 -- 返回: ok, nMoves, msg, ans (最后一次回复)
 function Station:run(opt)
     opt = opt or {}
@@ -404,7 +406,9 @@ function Station:run(opt)
     local sendOpt = { p1 = opt.p1, p2 = opt.p2, p3 = opt.p3, timeoutMs = opt.timeoutMs }
     while true do
         local err
+        if opt.beforeShot then opt.beforeShot(nSend) end  -- 20261213 ZJH 拍照前回调
         ans, err = self:request(nSend, sendOpt)
+        if opt.afterShot then opt.afterShot(nSend, ans) end  -- 20261213 ZJH 拍照后回调 (失败时 ans = nil)
         if not ans then
             msg = err
             break

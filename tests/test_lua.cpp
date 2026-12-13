@@ -296,6 +296,86 @@ private slots:
         QVERIFY(std::abs(pose.dX - 1.0) < 1e-9 && std::abs(pose.dY - 2.0) < 1e-9 && std::abs(pose.dThetaDeg + 0.5) < 1e-9);
     }
 
+    // 20261213 ZJH Station:run 的 beforeShot / afterShot: 每次发请求 (首条 33 + 每次 MMVA) 前后各调一次, 参数是本次指令码
+    void pivotRunShotCallbacks()
+    {
+        Fixture fx;
+        FakeVision vision{ fx.bank, 100, 1000 };
+        QString strErr;
+        QVERIFY(fx.engine.start(QStringLiteral("shot"),
+                                "local pv = require('pivot')\n"
+                                "local st = pv.station{ beatMs = 0 }\n"
+                                "local nBefore, nAfter, nSum = 0, 0, 0\n"
+                                "local ok, n = st:run{ cmd = pv.CMD.FAAC, settleMs = 0,\n"
+                                "  beforeShot = function(nSend) nBefore = nBefore + 1; nSum = nSum + nSend; ShowAlignObject(false) end,\n"
+                                "  afterShot = function(nSend, ans) assert(ans); nAfter = nAfter + 1; ShowAlignObject(true) end }\n"
+                                "assert(ok and n == 1, 'moves ' .. n)\n"
+                                "SetInt32('D500', nBefore) SetInt32('D502', nAfter) SetInt32('D504', nSum)\n", strErr));
+        QVERIFY(waitFor([&] { return vision.pending(33); }));
+        QVERIFY(!fx.alignScene.display().bShowObject);  // 发请求时 beforeShot 已执行
+        vision.reply(3, 2, 0, { { 1, 1000, 0, 0 } });
+        QVERIFY(waitFor([&] { return vision.pending(3); }));
+        QVERIFY(!fx.alignScene.display().bShowObject);  // 第二次发 (MMVA) 前又调了 beforeShot
+        vision.reply(33, 1, 0, {});
+        QVERIFY(fx.engine.waitForDone(3000));
+        QCOMPARE(fx.bank.getInt32(500), 2);       // 两次请求: 33 + 3
+        QCOMPARE(fx.bank.getInt32(502), 2);
+        QCOMPARE(fx.bank.getInt32(504), 33 + 3);  // 参数 = 本次指令码
+        QVERIFY(fx.alignScene.display().bShowObject);  // afterShot 恢复
+    }
+
+    // 20261213 ZJH 对位_测试产品.lua 端到端: 拍目标时只显示目标 → 拍对象时只显示对象 → 结束两件都显示、残差回写 D9000
+    void testProductScript()
+    {
+        Fixture fx;
+        fx.alignScene.applyPresetTestProduct();
+        TestProduct prod = fx.alignScene.product();
+        prod.bEnabled = false;  // 脚本自己启用
+        fx.alignScene.setProduct(prod);
+        FakeVision vision{ fx.bank, 100, 1000 };
+        QFile fileScript(QString::fromUtf8(ALIGNSIM_SCRIPTS_DIR) + QStringLiteral("/对位_测试产品.lua"));
+        QVERIFY(fileScript.open(QIODevice::ReadOnly));
+        const QString strCode = QStringLiteral("TP_N = 2 TP_SHOT_MS = 0 TP_BEAT_MS = 0 TP_MAX_XY = 1 TP_MAX_T = 0.5\n")
+                                + QString::fromUtf8(fileScript.readAll());
+        bool bFinishedOk = false;
+        QString strFinishErr;
+        connect(&fx.engine, &LuaEngine::scriptFinished, &fx.engine,
+                [&](const QString&, bool b, const QString& e) { bFinishedOk = b; strFinishErr = e; }, Qt::DirectConnection);
+        QString strErr;
+        QVERIFY2(fx.engine.start(QStringLiteral("tp"), strCode, strErr), qPrintable(strErr));
+        // 20261213 ZJH 目标拍照 21: 只显示目标
+        QVERIFY(waitFor([&] { return vision.pending(21); }));
+        QVERIFY(fx.alignScene.product().bEnabled);
+        QVERIFY(fx.alignScene.display().bShowTarget && !fx.alignScene.display().bShowObject);
+        vision.reply(21, 1, 0, {});
+        // 20261213 ZJH 两轮对位 32 (不循环): 只显示对象; 回 1 + 绝对目标 = 把残差补掉的平台位姿
+        for (int nRound = 0; nRound < 2; ++nRound) {
+            QVERIFY2(waitFor([&] { return vision.pending(32); }), qPrintable(QString::number(nRound)));
+            QVERIFY(!fx.alignScene.display().bShowTarget && fx.alignScene.display().bShowObject);
+            vision.reply(32, 1, 0, { { 1, 0, 0, 0 } });
+            QVERIFY(waitFor([&] { return fx.bank.getInt32(vision.hs(10)) == 0; }));  // PLC 收走回复
+        }
+        QVERIFY(fx.engine.waitForDone(5000));
+        QVERIFY2(bFinishedOk, qPrintable(strFinishErr));
+        QVERIFY(fx.alignScene.display().bShowTarget && fx.alignScene.display().bShowObject);
+        // 20261213 ZJH 平台走到 (0,0,0) = 原点, 残差 = 来料偏差 (中心原点, 绕中心作用); D9000 回写的就是它
+        const Pose off = fx.alignScene.objectOffset();
+        QVERIFY(std::abs(fx.bank.getFloat(9000) - static_cast<float>(off.dX)) < 1e-5f);
+        QVERIFY(std::abs(fx.bank.getFloat(9002) - static_cast<float>(off.dY)) < 1e-5f);
+        QVERIFY(std::abs(fx.bank.getFloat(9004) - static_cast<float>(off.dThetaDeg)) < 1e-5f);
+        // 20261213 ZJH Lua 角点: 对象 / 目标 8 个数
+        QVERIFY2(runSync(fx, "SetObjectOffset(0, 0, 0) Home()\n"
+                             "local x1, y1, x2, y2, x3, y3, x4, y4 = GetAlignProductCorners(true)\n"
+                             "assert(IsAlignProduct())\n"
+                             "SetFloat('D600', x1) SetFloat('D602', y1) SetFloat('D604', x4) SetFloat('D606', y4)\n"
+                             "ShowAlignProduct(false)\n", strErr), qPrintable(strErr));
+        QCOMPARE(fx.bank.getFloat(600), -17.5f);
+        QCOMPARE(fx.bank.getFloat(602), 25.0f);
+        QCOMPARE(fx.bank.getFloat(604), 17.5f);
+        QCOMPARE(fx.bank.getFloat(606), -25.0f);
+        QVERIFY(!fx.alignScene.product().bEnabled);
+    }
+
     void pivotTwoStepW()
     {
         // 20261209 ZJH 板卡 W 方式: 视觉写的项在 地址 + 0x200 (发送区偏移), 两步握手 (PLC 只清触发, 视觉清回复触发后才发下一条)

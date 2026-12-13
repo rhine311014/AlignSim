@@ -5,6 +5,7 @@
 #include "sim/AlignScene.h"
 
 #include <QComboBox>
+#include <QFont>
 #include <QGuiApplication>
 #include <QKeyEvent>
 #include <QScreen>
@@ -17,6 +18,7 @@
 #include <QWheelEvent>
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 
 namespace {
@@ -186,6 +188,120 @@ void drawOpticalNoiseOverlay(QPainter& painter, const QRectF& rcArea, int nNoise
 }
 
 // ============================================================
+// 20261213 ZJH 测试产品绘制
+// ============================================================
+namespace {
+// 20261213 ZJH 一件产品怎么画
+enum class ProductLook {
+    Solid,    // 实心: 填充色圆角矩形 + 孔色实心孔 (对象, 或对象隐藏时的目标 —— 给相机拍)
+    Outline,  // 细框: 圆角矩形轮廓 + 孔圆环 (对象也显示时的目标, 压在对象上面, 看得出对没对到位)
+};
+
+// 20261213 ZJH 在 painter 当前坐标系 (产品局部 mm, +Y 已按显示方向翻成屏幕上方) 里画一件产品
+// dHaloMm > 0: 先沿轮廓画一圈半透明光晕模拟失焦 (宽 dHaloMm)
+void drawProductShape(QPainter& painter, const TestProduct& prod, ProductLook eLook, double dHaloMm)
+{
+    const double dR = effectiveCornerR(prod);  // 夹取后的圆角半径
+    const QRectF rcBody(-prod.dWidth / 2.0, -prod.dHeight / 2.0, prod.dWidth, prod.dHeight);  // 产品外形 (局部 mm)
+    const double dHoleR = prod.dHoleDia / 2.0;                 // 孔半径
+    const QPointF ptHole(prod.dHoleX, prod.dHoleY);            // 孔心 (局部)
+    const bool bHole = prod.dHoleDia > 0.0;                    // 有没有孔
+    const QColor colEdge = eLook == ProductLook::Solid ? prod.colFill : prod.colTargetLine;  // 光晕颜色跟边的颜色
+    // 20261213 ZJH 失焦光晕: 沿外形 (和孔) 描一圈半透明粗线
+    if (dHaloMm > 0.0) {
+        QColor colHalo = colEdge;
+        colHalo.setAlpha(70);
+        painter.setPen(QPen(colHalo, dHaloMm, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawRoundedRect(rcBody, dR, dR);
+        // 20261213 ZJH 孔边也有光晕 (实心时孔色, 细框时框色)
+        if (bHole) {
+            QColor colHoleHalo = eLook == ProductLook::Solid ? prod.colHole : prod.colTargetLine;
+            colHoleHalo.setAlpha(70);
+            painter.setPen(QPen(colHoleHalo, dHaloMm));
+            painter.drawEllipse(ptHole, dHoleR, dHoleR);
+        }
+    }
+    // 20261213 ZJH 实心: 无描边填充 + 实心孔
+    if (eLook == ProductLook::Solid) {
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(prod.colFill);
+        painter.drawRoundedRect(rcBody, dR, dR);
+        // 20261213 ZJH 有孔才画孔
+        if (bHole) {
+            painter.setBrush(prod.colHole);
+            painter.drawEllipse(ptHole, dHoleR, dHoleR);
+        }
+        return;  // 实心画完
+    }
+    // 20261213 ZJH 细框: 线居中压在边界上 (线宽 mm, 已在 mm 坐标系里), 不填充
+    painter.setPen(QPen(prod.colTargetLine, prod.dTargetLineWidth, Qt::SolidLine, Qt::FlatCap, Qt::MiterJoin));
+    painter.setBrush(Qt::NoBrush);
+    painter.drawRoundedRect(rcBody, dR, dR);
+    // 20261213 ZJH 孔画成圆环轮廓
+    if (bHole) {
+        painter.drawEllipse(ptHole, dHoleR, dHoleR);
+    }
+}
+
+// 20261213 ZJH 画测试产品 (相机视图 / 全局视图 / 离屏存图共用): 对象在下、目标在上;
+// 两件都显示时目标画细框, 只显示目标时目标画实心 (拍目标那一刻); dHaloMm > 0 画失焦光晕
+void drawTestProducts(QPainter& painter, const WorldViewMapper& mapper, const AlignScene* pScene,
+                      const AlignDisplay& display, double dHaloMm)
+{
+    const TestProduct prod = pScene->product();       // 产品参数副本
+    const double dSign = pScene->productYSign();      // 局部 Y 翻转符号 (+Y 永远是屏幕上方)
+    // 20261213 ZJH 对象: 实心, 随平台运动
+    if (display.bShowObject) {
+        const MarkWorldPose obj = pScene->objectProductWorld();
+        painter.save();
+        mapper.applyLocalFrame(painter, obj.ptPos, obj.dAngleDeg);
+        painter.scale(1.0, dSign);  // 局部 Y 按显示方向翻转
+        drawProductShape(painter, prod, ProductLook::Solid, dHaloMm);
+        painter.restore();
+    }
+    // 20261213 ZJH 目标: 固定位姿; 对象也显示时画细框压在上面, 对象隐藏时画实心给相机拍
+    if (display.bShowTarget) {
+        painter.save();
+        mapper.applyLocalFrame(painter, QPointF(prod.dTargetX, prod.dTargetY), prod.dTargetAngle);
+        painter.scale(1.0, dSign);
+        drawProductShape(painter, prod, display.bShowObject ? ProductLook::Outline : ProductLook::Solid, dHaloMm);
+        painter.restore();
+    }
+}
+
+// 20261213 ZJH 全局视图: 在可见那件产品的 4 个角点外侧标点号 1~4 (相机视图不标, 保持干净)
+void drawProductCornerLabels(QPainter& painter, const WorldViewMapper& mapper, const AlignScene* pScene, const AlignDisplay& display)
+{
+    // 20261213 ZJH 两件都不显示就不标
+    if (!display.bShowObject && !display.bShowTarget) {
+        return;
+    }
+    const bool bTarget = !display.bShowObject;                       // 对象显示时标对象, 否则标目标
+    const std::vector<QPointF> vecCorners = pScene->productCorners(bTarget);  // 世界角点 (点号顺序)
+    QPointF ptCenter;  // 角点质心 (用来把标注往外推)
+    for (const QPointF& pt : vecCorners) {
+        ptCenter += mapper.toScreen(pt);
+    }
+    ptCenter /= static_cast<double>(std::max<std::size_t>(1, vecCorners.size()));
+    painter.save();
+    QFont font = painter.font();
+    font.setBold(true);
+    painter.setFont(font);
+    painter.setPen(QColor(30, 41, 59));
+    for (std::size_t i = 0; i < vecCorners.size(); ++i) {  // 逐角标号
+        const QPointF ptScreen = mapper.toScreen(vecCorners[i]);
+        QPointF ptDir = ptScreen - ptCenter;                // 质心 → 角点方向
+        const double dLen = std::hypot(ptDir.x(), ptDir.y());
+        ptDir = dLen > 1e-6 ? ptDir / dLen : QPointF(1, 0);
+        const QPointF ptText = ptScreen + ptDir * 12.0;     // 往外推 12 px
+        painter.drawText(QRectF(ptText - QPointF(8, 8), QSizeF(16, 16)), Qt::AlignCenter, QString::number(i + 1));
+    }
+    painter.restore();
+}
+}  // namespace
+
+// ============================================================
 // AlignView
 // ============================================================
 AlignView::AlignView(AlignScene* pScene, int nCameraIndex, QWidget* pParent)
@@ -221,6 +337,12 @@ QRectF AlignView::worldRect() const
     }
     for (const MarkPair& mark : m_pScene->marks()) {
         rcAll = rcAll.united(QRectF(mark.dTargetX - 1, mark.dTargetY - 1, 2, 2));
+    }
+    // 20261213 ZJH 测试产品启用: 包含目标产品外包框
+    const TestProduct prod = m_pScene->product();
+    if (prod.bEnabled) {
+        const double dR = std::hypot(prod.dWidth, prod.dHeight) / 2.0;  // 外接圆半径
+        rcAll = rcAll.united(QRectF(prod.dTargetX - dR, prod.dTargetY - dR, dR * 2.0, dR * 2.0));
     }
     rcAll = rcAll.united(QRectF(m_pScene->stage()->rotCenter() - QPointF(1, 1), QSizeF(2, 2)));  // 包含旋转中心
     // 20261024 ZJH 没有任何内容时给一个默认 100x75 区域
@@ -287,6 +409,14 @@ void AlignView::paintEvent(QPaintEvent*)
         dHalfH = std::max(dHalfH, std::abs(mark.dObjectY - ptRcHome.y()) + 10.0);
     }
 
+    const TestProduct prodCfg = m_pScene->product();  // 20261213 ZJH 测试产品 (启用时取代 Mark 对)
+    if (prodCfg.bEnabled) {
+        // 20261213 ZJH 台面要盖住对象产品 (外接圆半径 + 留边)
+        const double dR = std::hypot(prodCfg.dWidth, prodCfg.dHeight) / 2.0;
+        dHalfW = std::max(dHalfW, std::abs(prodCfg.dObjectX - ptRcHome.x()) + dR + 6.0);
+        dHalfH = std::max(dHalfH, std::abs(prodCfg.dObjectY - ptRcHome.y()) + dR + 6.0);
+    }
+
     if (!bCameraMode && display.bShowStage) {
         painter.save();
         mapper.applyLocalFrame(painter, ptRcWorld, dStageAngle);
@@ -329,8 +459,16 @@ void AlignView::paintEvent(QPaintEvent*)
         }
     }
 
+    // 20261213 ZJH 测试产品启用: 画产品 (对象实心、目标细框 / 实心), 不画 Mark 对
+    if (prodCfg.bEnabled) {
+        drawTestProducts(painter, mapper, m_pScene, display, display.nBlurLevel * 0.20);
+        // 20261213 ZJH 全局视图标角点号 1~4
+        if (!bCameraMode) {
+            drawProductCornerLabels(painter, mapper, m_pScene, display);
+        }
+    }
     // 20261024 ZJH 画目标 Mark (固定, 纯黑 #000000, 可单独隐藏)
-    if (display.bShowTarget) {
+    if (display.bShowTarget && !prodCfg.bEnabled) {
         for (const MarkPair& mark : vecMarks) {
             const double dSz = markDrawSize(mark, style, true);   // 20261105 ZJH 目标尺寸 (该对单独 > 目标尺寸 > 全局)
             const double dLw = mark.dLineWidth > 0.0 ? mark.dLineWidth : style.dLineWidth;
@@ -347,7 +485,7 @@ void AlignView::paintEvent(QPaintEvent*)
         }
     }
     // 20261026 ZJH 画对象 Mark (随平台运动: 相机模式或单显时用纯黑 #000000, 全局双显时用灰度18的碳黑藏青, 确保黑白相机 93%~100% 满对比度)
-    if (display.bShowObject) {
+    if (display.bShowObject && !prodCfg.bEnabled) {  // 20261213 ZJH 测试产品启用时不画对象 Mark
         const QColor cObj = (!bCameraMode && display.bShowTarget) ? s_colorObjectDual : s_colorObject;
         for (int i = 0; i < static_cast<int>(vecMarks.size()); ++i) {
             const MarkPair& mark = vecMarks[i];
@@ -535,6 +673,22 @@ void AlignView::mousePressEvent(QMouseEvent* pEvent)
 
     // 20261106 ZJH 全局模式下: 左键点中某个对象 Mark 附近 → 直接拖拽调节来料偏差 (dX, dY)
     if (!bCameraMode && pEvent->button() == Qt::LeftButton && m_pScene->display().bShowObject) {
+        // 20261213 ZJH 测试产品启用: 点在对象产品外形内 (按不带圆角的矩形判) 就拖产品
+        const TestProduct prod = m_pScene->product();
+        if (prod.bEnabled) {
+            const MarkWorldPose objPose = m_pScene->objectProductWorld();
+            const double dRad = -objPose.dAngleDeg * 3.14159265358979323846 / 180.0;  // 转回产品局部
+            const QPointF ptRel = ptWorld - objPose.ptPos;
+            const double dLx = ptRel.x() * std::cos(dRad) - ptRel.y() * std::sin(dRad);
+            const double dLy = ptRel.x() * std::sin(dRad) + ptRel.y() * std::cos(dRad);
+            if (std::abs(dLx) <= prod.dWidth / 2.0 && std::abs(dLy) <= prod.dHeight / 2.0) {
+                m_bDraggingObj = true;
+                m_ptDragStartWorld = ptWorld;
+                const Pose off = m_pScene->objectOffset();
+                m_ptDragStartOffset = QPointF(off.dX, off.dY);
+                return;  // 开始拖产品
+            }
+        }
         const std::vector<MarkPair> vecMarks = m_pScene->marks();
         const MarkStyle style = m_pScene->style();
         for (int i = 0; i < static_cast<int>(vecMarks.size()); ++i) {
@@ -649,7 +803,11 @@ QImage renderAlignSnapshot(AlignScene* pScene, int nCameraIndex, const QSize& sz
     }
     const std::vector<MarkPair> vecMarks = pScene->marks();
     const MarkStyle style = pScene->style();
-    if (display.bShowTarget) {
+    const bool bProduct = pScene->product().bEnabled;  // 20261213 ZJH 测试产品启用: 画产品不画 Mark 对
+    if (bProduct) {
+        drawTestProducts(painter, mapper, pScene, display, 0.0);  // 离屏存图与 Mark 一致不加失焦光晕
+    }
+    if (display.bShowTarget && !bProduct) {
         for (const MarkPair& mark : vecMarks) {
             const double dSz = markDrawSize(mark, style, true);   // 20261105 ZJH 目标尺寸 (该对单独 > 目标尺寸 > 全局)
             const double dLw = mark.dLineWidth > 0.0 ? mark.dLineWidth : style.dLineWidth;
@@ -659,7 +817,7 @@ QImage renderAlignSnapshot(AlignScene* pScene, int nCameraIndex, const QSize& sz
             painter.restore();
         }
     }
-    if (display.bShowObject) {
+    if (display.bShowObject && !bProduct) {
         for (int i = 0; i < static_cast<int>(vecMarks.size()); ++i) {
             const MarkPair& mark = vecMarks[i];
             const double dSz = markDrawSize(mark, style, false);  // 20261105 ZJH 对象尺寸 (该对单独 > 对象尺寸 > 全局)

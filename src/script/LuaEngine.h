@@ -13,6 +13,8 @@
 //           MoveTo(a,b,c) MoveBy(a,b,c) Home() GetAxes()→a,b,c GetPose()→x,y,θ          直接数值
 //   对位  : GetAlignResidual()→dx,dy,dθ  RandomObjectOffset(maxXY,maxθ)  SetObjectOffset(x,y,θ)
 //           ShowAlignTarget(bool) ShowAlignObject(bool)    —— 单独显示/隐藏目标 Mark 或对象 Mark
+//           ShowAlignProduct(bool) IsAlignProduct()→bool  —— 20261213 ZJH 启用/关闭对位测试产品 (启用时残差按产品算)
+//           GetAlignProductCorners([bTarget])→x1,y1,…,x4,y4 —— 测试产品角点 (1 左上 2 右上 3 左下 4 右下; 缺省 = 对象)
 //   拾取  : SpawnProducts([n]) StepConveyor([stepX,newCount]) PickAt([nozzle])→ok,dx,dy,dθ,flipped PlaceAt([nozzle])→ok IsHolding([nozzle])
 //           GetNozzleCount()→1|2 GetNozzleOffset(nozzle)→ox,oy GetNozzlePose([nozzle])→x,y,θ MoveNozzleTo(nozzle,x,y,θ)
 //           GetProductCount() GetProductPose(i)→x,y,θ,flipped SetProductFlipped(i,bool) (i 从 1 开始)
