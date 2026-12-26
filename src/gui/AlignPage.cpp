@@ -6,6 +6,7 @@
 #include "sim/AlignScene.h"
 
 #include <QCheckBox>
+#include <QColorDialog>
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDateTime>
@@ -259,6 +260,9 @@ AlignPage::AlignPage(AlignScene* pScene, QWidget* pParent)
     pPresetRow->addWidget(pBtnDual, 1);
     pPresetRow->addWidget(pBtnTriple, 1);
     pPresetRow->addWidget(pBtnQuad, 1);
+    auto* pBtnProductPreset = new QPushButton(QStringLiteral("测试产品"), pTabTables);  // 20261213 ZJH 测试产品预设
+    pBtnProductPreset->setToolTip(QStringLiteral("单相机 160×120 视野 + 35×50 圆角矩形带孔测试产品 (一台相机测全部对位方式)"));
+    pPresetRow->addWidget(pBtnProductPreset, 1);
     pTablesLayout->addLayout(pPresetRow);
 
     auto* pCamHeader = new QHBoxLayout();
@@ -399,6 +403,87 @@ AlignPage::AlignPage(AlignScene* pScene, QWidget* pParent)
     pStyleLayout->addStretch();
     pCfgTabs->addTab(pTabStyle, QStringLiteral("标定与样式/光学"));
 
+    // ---- Tab 3: 测试产品 (20261213 ZJH 一台相机拍整件, 测枢视全部对位方式) ----
+    auto* pTabProduct = new QWidget(pCfgTabs);
+    auto* pProductLayout = new QVBoxLayout(pTabProduct);
+    pProductLayout->setContentsMargins(8, 8, 8, 8);
+    pProductLayout->setSpacing(8);
+    auto* pGrpProduct = new QGroupBox(QStringLiteral("测试产品 (圆角矩形 + 圆孔; 角点号 1 左上 2 右上 3 左下 4 右下; 即时生效)"), pTabProduct);
+    auto* pProdGrid = new QGridLayout(pGrpProduct);
+    m_pChkProduct = new QCheckBox(QStringLiteral("启用测试产品 (不画 Mark 对, 残差按产品算)"), pGrpProduct);
+    auto* pBtnPresetProduct = new QPushButton(QStringLiteral("测试产品预设"), pGrpProduct);
+    pBtnPresetProduct->setProperty("primary", true);
+    pBtnPresetProduct->setToolTip(QStringLiteral("相机设成单相机 160×120 视野, 产品恢复默认尺寸并启用, 目标和对象都在原点 (原有 Mark 对保留)"));
+    // 20261213 ZJH mm 输入框: 统一步长 / 后缀 / 即时生效
+    auto makeMm = [pGrpProduct](double dMin, double dMax, double dValue) {
+        QDoubleSpinBox* pSpin = makeSpin(dMin, dMax, 3, dValue, pGrpProduct);  // 3 位小数
+        pSpin->setSingleStep(0.5);
+        pSpin->setSuffix(QStringLiteral(" mm"));
+        return pSpin;  // 交回输入框
+    };
+    const TestProduct prodDefault;  // 默认值 (控件初值)
+    m_pSpinProdW = makeMm(0.1, 2000, prodDefault.dWidth);
+    m_pSpinProdH = makeMm(0.1, 2000, prodDefault.dHeight);
+    m_pSpinProdR = makeMm(0.0, 500, prodDefault.dCornerR);
+    m_pSpinProdR->setToolTip(QStringLiteral("0 = 尖角; 超过 短边/4 自动按 短边/4 画 (每条边至少留一半直边给找线)"));
+    m_pSpinHoleDia = makeMm(0.0, 500, prodDefault.dHoleDia);
+    m_pSpinHoleDia->setSpecialValueText(QStringLiteral("无孔"));
+    m_pSpinHoleX = makeMm(-1000, 1000, prodDefault.dHoleX);
+    m_pSpinHoleY = makeMm(-1000, 1000, prodDefault.dHoleY);
+    m_pSpinHoleY->setToolTip(QStringLiteral("相对产品中心, +Y = 屏幕上方 (默认 −20: 底边居中、离底边 5 mm)"));
+    m_pSpinTargetLw = makeMm(0.01, 20, prodDefault.dTargetLineWidth);
+    m_pSpinTargetLw->setSingleStep(0.1);
+    m_pBtnColFill = makeColorButton(QStringLiteral("对象填充色"), pGrpProduct);
+    m_pBtnColHole = makeColorButton(QStringLiteral("孔色"), pGrpProduct);
+    m_pBtnColLine = makeColorButton(QStringLiteral("目标框色"), pGrpProduct);
+    for (int i = 0; i < 3; ++i) {  // 目标 / 对象原点位姿 X Y θ
+        m_arrSpinProdTarget[i] = makeSpin(-1000, 1000, 3, 0.0, pGrpProduct);
+        m_arrSpinProdObject[i] = makeSpin(-1000, 1000, 3, 0.0, pGrpProduct);
+    }
+    m_pLabelProdHint = new QLabel(pGrpProduct);
+    m_pLabelProdHint->setWordWrap(true);
+    m_pLabelProdHint->setStyleSheet(QStringLiteral("color: #475569;"));
+    int nRow = 0;  // 网格行号
+    pProdGrid->addWidget(m_pChkProduct, nRow, 0, 1, 4);
+    pProdGrid->addWidget(pBtnPresetProduct, nRow++, 4, 1, 2);
+    pProdGrid->addWidget(new QLabel(QStringLiteral("宽"), pGrpProduct), nRow, 0);
+    pProdGrid->addWidget(m_pSpinProdW, nRow, 1);
+    pProdGrid->addWidget(new QLabel(QStringLiteral("高"), pGrpProduct), nRow, 2);
+    pProdGrid->addWidget(m_pSpinProdH, nRow, 3);
+    pProdGrid->addWidget(new QLabel(QStringLiteral("圆角半径"), pGrpProduct), nRow, 4);
+    pProdGrid->addWidget(m_pSpinProdR, nRow++, 5);
+    pProdGrid->addWidget(new QLabel(QStringLiteral("孔径"), pGrpProduct), nRow, 0);
+    pProdGrid->addWidget(m_pSpinHoleDia, nRow, 1);
+    pProdGrid->addWidget(new QLabel(QStringLiteral("孔 X"), pGrpProduct), nRow, 2);
+    pProdGrid->addWidget(m_pSpinHoleX, nRow, 3);
+    pProdGrid->addWidget(new QLabel(QStringLiteral("孔 Y"), pGrpProduct), nRow, 4);
+    pProdGrid->addWidget(m_pSpinHoleY, nRow++, 5);
+    pProdGrid->addWidget(new QLabel(QStringLiteral("填充色"), pGrpProduct), nRow, 0);
+    pProdGrid->addWidget(m_pBtnColFill, nRow, 1);
+    pProdGrid->addWidget(new QLabel(QStringLiteral("孔色"), pGrpProduct), nRow, 2);
+    pProdGrid->addWidget(m_pBtnColHole, nRow, 3);
+    pProdGrid->addWidget(new QLabel(QStringLiteral("目标框色"), pGrpProduct), nRow, 4);
+    pProdGrid->addWidget(m_pBtnColLine, nRow++, 5);
+    pProdGrid->addWidget(new QLabel(QStringLiteral("目标框线宽"), pGrpProduct), nRow, 0);
+    pProdGrid->addWidget(m_pSpinTargetLw, nRow++, 1);
+    const QStringList lstPoseNames = { QStringLiteral("X"), QStringLiteral("Y"), QStringLiteral("θ°") };
+    pProdGrid->addWidget(new QLabel(QStringLiteral("目标位姿 (固定)"), pGrpProduct), nRow++, 0, 1, 6);
+    for (int i = 0; i < 3; ++i) {  // 目标位姿一行
+        pProdGrid->addWidget(new QLabel(lstPoseNames[i], pGrpProduct), nRow, i * 2);
+        pProdGrid->addWidget(m_arrSpinProdTarget[i], nRow, i * 2 + 1);
+    }
+    ++nRow;
+    pProdGrid->addWidget(new QLabel(QStringLiteral("对象原点位姿 (平台原点、无来料偏差时)"), pGrpProduct), nRow++, 0, 1, 6);
+    for (int i = 0; i < 3; ++i) {  // 对象原点位姿一行
+        pProdGrid->addWidget(new QLabel(lstPoseNames[i], pGrpProduct), nRow, i * 2);
+        pProdGrid->addWidget(m_arrSpinProdObject[i], nRow, i * 2 + 1);
+    }
+    ++nRow;
+    pProdGrid->addWidget(m_pLabelProdHint, nRow, 0, 1, 6);
+    pProductLayout->addWidget(pGrpProduct);
+    pProductLayout->addStretch();
+    pCfgTabs->addTab(pTabProduct, QStringLiteral("测试产品"));
+
     pRightLayout->addWidget(pCfgTabs, 1);
 
     pSplitter->addWidget(pLeftHost);
@@ -462,6 +547,15 @@ AlignPage::AlignPage(AlignScene* pScene, QWidget* pParent)
     connect(pBtnTriple, &QPushButton::clicked, this, [this] { m_pScene->applyPresetTripleCamera(); loadFromScene(); });
     connect(pBtnQuad, &QPushButton::clicked, this, [this] { m_pScene->applyPresetQuadCamera(); loadFromScene(); });
     connect(pBtnApply, &QPushButton::clicked, this, &AlignPage::onApplyTables);
+    // 20261213 ZJH 测试产品: 预设按钮 + 控件改了即时写场景
+    connect(pBtnProductPreset, &QPushButton::clicked, this, &AlignPage::onPresetTestProduct);
+    connect(pBtnPresetProduct, &QPushButton::clicked, this, &AlignPage::onPresetTestProduct);
+    connect(m_pChkProduct, &QCheckBox::toggled, this, &AlignPage::onProductChanged);
+    for (QDoubleSpinBox* pSpin : { m_pSpinProdW, m_pSpinProdH, m_pSpinProdR, m_pSpinHoleDia, m_pSpinHoleX, m_pSpinHoleY,
+                                   m_pSpinTargetLw, m_arrSpinProdTarget[0], m_arrSpinProdTarget[1], m_arrSpinProdTarget[2],
+                                   m_arrSpinProdObject[0], m_arrSpinProdObject[1], m_arrSpinProdObject[2] }) {
+        connect(pSpin, qOverload<double>(&QDoubleSpinBox::valueChanged), this, &AlignPage::onProductChanged);
+    }
     connect(m_pComboViewMode, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int nIdx) {
         if (m_pMainView) {
             // 20261026 ZJH 第 0 项为全局视图 (-1), 第 1..N 项对应相机 0..N-1 纯净画面
@@ -553,6 +647,92 @@ AlignView* AlignPage::createView(int nCameraIndex, QWidget* pParent)
     });
     m_lstViews.append(pView);
     return pView;  // 返回新视图
+}
+
+QPushButton* AlignPage::makeColorButton(const QString& strTitle, QWidget* pParent)
+{
+    auto* pBtn = new QPushButton(pParent);
+    pBtn->setToolTip(strTitle + QStringLiteral(" (点开选颜色)"));
+    // 20261213 ZJH 点按钮: 以当前颜色为初值打开 QColorDialog, 选了就写场景
+    connect(pBtn, &QPushButton::clicked, this, [this, pBtn, strTitle] {
+        const QColor colOld = pBtn->property("color").value<QColor>();  // 当前颜色
+        const QColor colNew = QColorDialog::getColor(colOld, this, strTitle);
+        // 20261213 ZJH 取消对话框返回无效色, 不改
+        if (!colNew.isValid()) {
+            return;
+        }
+        pBtn->setProperty("color", colNew);
+        pBtn->setText(colNew.name(QColor::HexRgb).toUpper());
+        pBtn->setStyleSheet(QStringLiteral("background:%1; color:%2;").arg(colNew.name(QColor::HexRgb),
+                                                                          colNew.lightness() < 128 ? QStringLiteral("white") : QStringLiteral("black")));
+        onProductChanged();
+    });
+    return pBtn;  // 交回按钮
+}
+
+void AlignPage::loadProductToUi()
+{
+    const TestProduct prod = m_pScene->product();
+    // 20261213 ZJH 回显时屏蔽信号, 不回写场景
+    const QSignalBlocker b0(m_pChkProduct), b1(m_pSpinProdW), b2(m_pSpinProdH), b3(m_pSpinProdR), b4(m_pSpinHoleDia),
+        b5(m_pSpinHoleX), b6(m_pSpinHoleY), b7(m_pSpinTargetLw), b8(m_arrSpinProdTarget[0]), b9(m_arrSpinProdTarget[1]),
+        b10(m_arrSpinProdTarget[2]), b11(m_arrSpinProdObject[0]), b12(m_arrSpinProdObject[1]), b13(m_arrSpinProdObject[2]);
+    m_pChkProduct->setChecked(prod.bEnabled);
+    m_pSpinProdW->setValue(prod.dWidth);
+    m_pSpinProdH->setValue(prod.dHeight);
+    m_pSpinProdR->setValue(prod.dCornerR);
+    m_pSpinHoleDia->setValue(prod.dHoleDia);
+    m_pSpinHoleX->setValue(prod.dHoleX);
+    m_pSpinHoleY->setValue(prod.dHoleY);
+    m_pSpinTargetLw->setValue(prod.dTargetLineWidth);
+    m_arrSpinProdTarget[0]->setValue(prod.dTargetX);
+    m_arrSpinProdTarget[1]->setValue(prod.dTargetY);
+    m_arrSpinProdTarget[2]->setValue(prod.dTargetAngle);
+    m_arrSpinProdObject[0]->setValue(prod.dObjectX);
+    m_arrSpinProdObject[1]->setValue(prod.dObjectY);
+    m_arrSpinProdObject[2]->setValue(prod.dObjectAngle);
+    // 20261213 ZJH 三个颜色按钮: 底色 = 颜色, 字 = 色值
+    const std::pair<QPushButton*, QColor> arrColors[3] = { { m_pBtnColFill, prod.colFill }, { m_pBtnColHole, prod.colHole },
+                                                           { m_pBtnColLine, prod.colTargetLine } };
+    for (const auto& [pBtn, col] : arrColors) {
+        pBtn->setProperty("color", col);
+        pBtn->setText(col.name(QColor::HexRgb).toUpper());
+        pBtn->setStyleSheet(QStringLiteral("background:%1; color:%2;").arg(col.name(QColor::HexRgb),
+                                                                          col.lightness() < 128 ? QStringLiteral("white") : QStringLiteral("black")));
+    }
+    m_pLabelProdHint->setText(QStringLiteral("实际圆角 %1 mm (上限 短边/4 = %2 mm); 两件都显示时目标画细框, 只显示目标时画实心 (给相机拍)")
+                                  .arg(effectiveCornerR(prod), 0, 'f', 3)
+                                  .arg(0.25 * std::min(prod.dWidth, prod.dHeight), 0, 'f', 3));
+}
+
+void AlignPage::onProductChanged()
+{
+    TestProduct prod = m_pScene->product();  // 以场景当前值为底 (不丢没有控件的字段)
+    prod.bEnabled = m_pChkProduct->isChecked();
+    prod.dWidth = m_pSpinProdW->value();
+    prod.dHeight = m_pSpinProdH->value();
+    prod.dCornerR = m_pSpinProdR->value();
+    prod.dHoleDia = m_pSpinHoleDia->value();
+    prod.dHoleX = m_pSpinHoleX->value();
+    prod.dHoleY = m_pSpinHoleY->value();
+    prod.dTargetLineWidth = m_pSpinTargetLw->value();
+    prod.colFill = m_pBtnColFill->property("color").value<QColor>();
+    prod.colHole = m_pBtnColHole->property("color").value<QColor>();
+    prod.colTargetLine = m_pBtnColLine->property("color").value<QColor>();
+    prod.dTargetX = m_arrSpinProdTarget[0]->value();
+    prod.dTargetY = m_arrSpinProdTarget[1]->value();
+    prod.dTargetAngle = m_arrSpinProdTarget[2]->value();
+    prod.dObjectX = m_arrSpinProdObject[0]->value();
+    prod.dObjectY = m_arrSpinProdObject[1]->value();
+    prod.dObjectAngle = m_arrSpinProdObject[2]->value();
+    m_pScene->setProduct(prod);
+    loadProductToUi();  // 回显提示 (实际圆角)
+}
+
+void AlignPage::onPresetTestProduct()
+{
+    m_pScene->applyPresetTestProduct();
+    loadFromScene();  // 相机表 / 产品控件 / 残差全部刷新
 }
 
 void AlignPage::setYDown(bool bYDown)
@@ -688,6 +868,7 @@ void AlignPage::loadFromScene()
     m_pSpinNoise->setValue(display.nNoiseLevel);
     m_pSpinBlur->setValue(display.nBlurLevel);
     m_pChkDefect->setChecked(display.bSimulateDefect);
+    loadProductToUi();  // 20261213 ZJH 测试产品控件
     rebuildCameraViews();
     refreshResidual();
 }
@@ -762,19 +943,26 @@ void AlignPage::onOneClickAlign()
     if (!res.bValid) {
         return;
     }
-    const std::vector<MarkPair> vecMarks = m_pScene->marks();
-    if (vecMarks.empty()) {
-        return;
-    }
-    // 20261106 ZJH 计算当前对象 Mark 质心与目标 Mark 质心
     QPointF ptObj(0.0, 0.0), ptTgt(0.0, 0.0);
-    for (int i = 0; i < static_cast<int>(vecMarks.size()); ++i) {
-        ptObj += m_pScene->objectMarkWorld(i).ptPos;
-        ptTgt += QPointF(vecMarks[i].dTargetX, vecMarks[i].dTargetY);
+    const TestProduct prod = m_pScene->product();
+    if (prod.bEnabled) {
+        // 20261213 ZJH 测试产品: 对象产品中心 → 目标产品中心
+        ptObj = m_pScene->objectProductWorld().ptPos;
+        ptTgt = QPointF(prod.dTargetX, prod.dTargetY);
+    } else {
+        const std::vector<MarkPair> vecMarks = m_pScene->marks();
+        if (vecMarks.empty()) {
+            return;
+        }
+        // 20261106 ZJH 计算当前对象 Mark 质心与目标 Mark 质心
+        for (int i = 0; i < static_cast<int>(vecMarks.size()); ++i) {
+            ptObj += m_pScene->objectMarkWorld(i).ptPos;
+            ptTgt += QPointF(vecMarks[i].dTargetX, vecMarks[i].dTargetY);
+        }
+        const double dInvN = 1.0 / static_cast<double>(vecMarks.size());
+        ptObj *= dInvN;
+        ptTgt *= dInvN;
     }
-    const double dInvN = 1.0 / static_cast<double>(vecMarks.size());
-    ptObj *= dInvN;
-    ptTgt *= dInvN;
 
     Stage* pStage = m_pScene->stage();
     const Pose poseCmd = pStage->commandedPose();
@@ -864,12 +1052,27 @@ void AlignPage::refreshResidual()
         return;
     }
     const std::vector<MarkPair> vecMarks = m_pScene->marks();
-    QString strText = QStringLiteral("整体  ΔX=%1  ΔY=%2  Δθ=%3°\n")
-                          .arg(res.dX, 9, 'f', 4).arg(res.dY, 9, 'f', 4).arg(res.dThetaDeg, 9, 'f', 4);
-    for (int i = 0; i < static_cast<int>(res.vecMarkDelta.size()); ++i) {  // 每个 Mark 的位置差
+    const bool bProduct = m_pScene->product().bEnabled;  // 20261213 ZJH 测试产品: 每点 = 角1~4 + 孔
+    // 20261213 ZJH 脚本 ShowAlignProduct 可能改了启用, 同步勾选框
+    if (m_pChkProduct->isChecked() != bProduct) {
+        const QSignalBlocker blocker(m_pChkProduct);
+        m_pChkProduct->setChecked(bProduct);
+    }
+    QStringList lstPointNames;  // 每点名称
+    if (bProduct) {
+        lstPointNames = { QStringLiteral("角1"), QStringLiteral("角2"), QStringLiteral("角3"), QStringLiteral("角4"), QStringLiteral("孔") };
+    } else {
+        for (const MarkPair& mark : vecMarks) {
+            lstPointNames << mark.strName;
+        }
+    }
+    QString strText = QStringLiteral("%4  ΔX=%1  ΔY=%2  Δθ=%3°\n")
+                          .arg(res.dX, 9, 'f', 4).arg(res.dY, 9, 'f', 4).arg(res.dThetaDeg, 9, 'f', 4)
+                          .arg(bProduct ? QStringLiteral("产品") : QStringLiteral("整体"));
+    for (int i = 0; i < static_cast<int>(res.vecMarkDelta.size()); ++i) {  // 每个 Mark (产品: 角 / 孔) 的位置差
         const QPointF pt = res.vecMarkDelta[i];
         strText += QStringLiteral("%1  ΔX=%2  ΔY=%3  |Δ|=%4\n")
-                       .arg(i < static_cast<int>(vecMarks.size()) ? vecMarks[i].strName : QString::number(i), -6)
+                       .arg(i < lstPointNames.size() ? lstPointNames[i] : QString::number(i), -6)
                        .arg(pt.x(), 9, 'f', 4).arg(pt.y(), 9, 'f', 4).arg(std::hypot(pt.x(), pt.y()), 8, 'f', 4);
     }
     m_pLabelResidual->setText(strText.trimmed());
@@ -929,7 +1132,12 @@ void AlignPage::refreshResidual()
             strTruth += QLatin1Char('\n');
         }
     }
-    for (int i = 0; i < static_cast<int>(vecMarks.size()); ++i) {  // 每个对象 Mark 到旋转中心的距离
+    // 20261213 ZJH 测试产品启用: 只给对象产品中心到旋转中心的距离 (Mark 对不画, 不再列)
+    if (bProduct) {
+        const QPointF ptProd = m_pScene->objectProductWorld().ptPos;  // 对象产品中心
+        strTruth += QStringLiteral("对象产品中心到旋转中心 %1 mm\n").arg(std::hypot(ptProd.x() - ptRc.x(), ptProd.y() - ptRc.y()), 0, 'f', 4);
+    }
+    for (int i = 0; !bProduct && i < static_cast<int>(vecMarks.size()); ++i) {  // 每个对象 Mark 到旋转中心的距离
         const QPointF ptMark = m_pScene->objectMarkWorld(i).ptPos;
         strTruth += QStringLiteral("%1  对象Mark到旋转中心 %2 mm\n").arg(vecMarks[i].strName)
                         .arg(std::hypot(ptMark.x() - ptRc.x(), ptMark.y() - ptRc.y()), 0, 'f', 4);

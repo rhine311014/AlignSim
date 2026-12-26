@@ -136,6 +136,12 @@ MarkShape toMarkShape(int nValue, MarkShape eDefault)
     return (nValue >= 0 && nValue < kMarkShapeCount) ? static_cast<MarkShape>(nValue) : eDefault;  // 20261105 ZJH 上界跟图形总数
 }
 
+// 20261213 ZJH "#RRGGBB" → 颜色; 缺键或写错保留默认
+QColor colorFromJson(const QJsonValue& value, const QColor& colDefault)
+{
+    const QColor col(value.toString());  // 解析颜色串
+    return col.isValid() ? col : colDefault;  // 返回解析结果或默认
+}
 }  // namespace
 
 namespace AppConfig {
@@ -189,6 +195,26 @@ bool load(const QString& strPath, AppSettings& s, QString& strErr)
     // 20261105 ZJH 目标 / 对象各自尺寸: 老配置没有这两个键 → 0 (跟全局), 画法与老版本逐位一致
     s.markStyle.dTargetSize = style.value("targetSize").toDouble(s.markStyle.dTargetSize);
     s.markStyle.dObjectSize = style.value("objectSize").toDouble(s.markStyle.dObjectSize);
+    // 20261213 ZJH 测试产品: 旧配置没有 "product" 节点 → 全部保持默认 (不启用)
+    const QJsonObject prod = align.value("product").toObject();
+    TestProduct& tp = s.alignProduct;
+    tp.bEnabled = prod.value("enabled").toBool(tp.bEnabled);
+    tp.dWidth = std::max(0.1, prod.value("width").toDouble(tp.dWidth));
+    tp.dHeight = std::max(0.1, prod.value("height").toDouble(tp.dHeight));
+    tp.dCornerR = std::max(0.0, prod.value("cornerR").toDouble(tp.dCornerR));
+    tp.dHoleDia = std::max(0.0, prod.value("holeDia").toDouble(tp.dHoleDia));
+    tp.dHoleX = prod.value("holeX").toDouble(tp.dHoleX);
+    tp.dHoleY = prod.value("holeY").toDouble(tp.dHoleY);
+    tp.colFill = colorFromJson(prod.value("fill"), tp.colFill);
+    tp.colHole = colorFromJson(prod.value("hole"), tp.colHole);
+    tp.colTargetLine = colorFromJson(prod.value("targetLine"), tp.colTargetLine);
+    tp.dTargetLineWidth = std::max(0.01, prod.value("targetLineWidth").toDouble(tp.dTargetLineWidth));
+    tp.dTargetX = prod.value("targetX").toDouble(tp.dTargetX);
+    tp.dTargetY = prod.value("targetY").toDouble(tp.dTargetY);
+    tp.dTargetAngle = prod.value("targetAngle").toDouble(tp.dTargetAngle);
+    tp.dObjectX = prod.value("objectX").toDouble(tp.dObjectX);
+    tp.dObjectY = prod.value("objectY").toDouble(tp.dObjectY);
+    tp.dObjectAngle = prod.value("objectAngle").toDouble(tp.dObjectAngle);
 
     const QJsonObject pick = root.value("pickScene").toObject();
     s.pickConfig.dFieldW = pick.value("fieldW").toDouble(s.pickConfig.dFieldW);
@@ -285,7 +311,20 @@ bool save(const QString& strPath, const AppSettings& s, QString& strErr)
                                 { "objectShape", static_cast<int>(s.markStyle.eObjectShape) },
                                 { "size", s.markStyle.dSize }, { "lineWidth", s.markStyle.dLineWidth },
                                 // 20261105 ZJH 目标 / 对象各自尺寸 (0 = 跟全局)
-                                { "targetSize", s.markStyle.dTargetSize }, { "objectSize", s.markStyle.dObjectSize } } } };
+                                { "targetSize", s.markStyle.dTargetSize }, { "objectSize", s.markStyle.dObjectSize } } },
+        // 20261213 ZJH 测试产品 (颜色存 "#RRGGBB")
+        { "product", QJsonObject{ { "enabled", s.alignProduct.bEnabled },
+                                  { "width", s.alignProduct.dWidth }, { "height", s.alignProduct.dHeight },
+                                  { "cornerR", s.alignProduct.dCornerR }, { "holeDia", s.alignProduct.dHoleDia },
+                                  { "holeX", s.alignProduct.dHoleX }, { "holeY", s.alignProduct.dHoleY },
+                                  { "fill", s.alignProduct.colFill.name(QColor::HexRgb) },
+                                  { "hole", s.alignProduct.colHole.name(QColor::HexRgb) },
+                                  { "targetLine", s.alignProduct.colTargetLine.name(QColor::HexRgb) },
+                                  { "targetLineWidth", s.alignProduct.dTargetLineWidth },
+                                  { "targetX", s.alignProduct.dTargetX }, { "targetY", s.alignProduct.dTargetY },
+                                  { "targetAngle", s.alignProduct.dTargetAngle },
+                                  { "objectX", s.alignProduct.dObjectX }, { "objectY", s.alignProduct.dObjectY },
+                                  { "objectAngle", s.alignProduct.dObjectAngle } } } };
     root["pickScene"] = QJsonObject{
         { "fieldW", s.pickConfig.dFieldW }, { "fieldH", s.pickConfig.dFieldH },
         { "shape", static_cast<int>(s.pickConfig.eShape) },

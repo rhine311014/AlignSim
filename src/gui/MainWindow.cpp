@@ -301,6 +301,7 @@ void MainWindow::applySettingsToCore()
         m_pAlignScene->setMarks(m_settings.vecMarks);
     }
     m_pAlignScene->setStyle(m_settings.markStyle);
+    m_pAlignScene->setProduct(m_settings.alignProduct);  // 20261213 ZJH 测试产品
     m_pPickScene->setConfig(m_settings.pickConfig);
     // 20261025 ZJH 拍屏显示: Y 轴方向统一取界面开关, 运行态开关 (显示目标/对象/产品/标定Mark) 每次启动复位
     AlignDisplay alignDisp = m_settings.alignDisplay;
@@ -329,6 +330,7 @@ void MainWindow::collectSettingsFromCore()
     m_settings.vecCameras = m_pAlignScene->cameras();
     m_settings.vecMarks = m_pAlignScene->marks();
     m_settings.markStyle = m_pAlignScene->style();
+    m_settings.alignProduct = m_pAlignScene->product();  // 20261213 ZJH 测试产品
     m_settings.pickConfig = m_pPickScene->config();
     m_settings.alignDisplay = m_pAlignScene->display();
     m_settings.pickDisplay = m_pPickScene->display();

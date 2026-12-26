@@ -1,5 +1,13 @@
 # 开发记录
 
+## [2026-12-13]
+
+### 17:37 - 对位测试产品
+- **修改文件**: `src/sim/AlignScene.h/.cpp`, `src/gui/AlignView.cpp`, `src/gui/AlignPage.h/.cpp`, `src/gui/MainWindow.cpp`, `src/core/AppConfig.h/.cpp`, `src/script/LuaEngine.h/.cpp`, `scripts/lib/pivot.lua`, `scripts/对位_测试产品.lua`, `tests/test_scenes.cpp`, `tests/test_lua.cpp`, `联调说明.md`
+- **修改类型**: 新增
+- **修改内容**: 对位模拟页加「测试产品」（圆角矩形 + 圆孔，角点号 1 左上 2 右上 3 左下 4 右下，圆角夹到短边/4）。启用后相机 / 全局 / 离屏存图都画产品不画 Mark 对：对象实心，目标同时显示时画细框压在上面，只显示目标时画实心；全局视图标角点号。来料偏差绕对象产品中心，残差 = 中心差 + 角度差，每点差 = 4 角 + 孔。新页签「测试产品」（尺寸 / 孔 / 颜色 / 位姿 + 「测试产品预设」：单相机 160×120，产品默认 35×50、圆角 5、孔 Ø4 离底边 5），配置存 alignScene.product（颜色 #RRGGBB，旧配置不启用）。Lua 加 ShowAlignProduct / IsAlignProduct / GetAlignProductCorners，GetAlignCentroids 产品启用时返回两件中心；pivot.lua 的 Station:run 加 beforeShot / afterShot 回调（不传时行为不变）；新脚本 对位_测试产品（只显示目标拍 21 → 每次发 32 / 3 前只留对象 → N 次统计均值、3σ）。联调说明加 5b 节（枢视模板对照表）。单元测试 +7 例，0 警告，ctest 8/8
+- **关联功能**: 对位模拟、枢视对位方式测试
+
 ## [2026-12-12]
 
 ### 19:45 - 合入拍完放行脚本 (claude/release-on-shot)
