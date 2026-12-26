@@ -2,9 +2,11 @@
 #include "gui/MainWindow.h"
 
 #include "comm/PlcServer.h"
+#include "comm/SerialSlave.h"
 #include "core/RegisterBank.h"
 #include "gui/AlignPage.h"
 #include "gui/CalibBoardPage.h"
+#include "gui/CommOptionsDialog.h"
 #include "gui/GlobalHotkeys.h"
 #include "gui/MiniPanel.h"
 #include "gui/AlignView.h"
@@ -378,16 +380,19 @@ void MainWindow::buildUi()
     m_pComboRole = new QComboBox(pCommCard);
     m_pComboRole->addItems({ QStringLiteral("服务端 (被连监听)"), QStringLiteral("客户端 (主动连接)") });
     m_pComboRole->setCurrentIndex(m_settings.bClientMode ? 1 : 0);
-    m_pComboRole->setToolTip(QStringLiteral("选择本软件作为 TCP 服务端监听等待外部连接, 或作为 TCP 客户端主动连接外部服务端"));
+    m_pComboRole->setToolTip(QStringLiteral("选择本软件作为 TCP 服务端监听等待外部连接, 或作为 TCP 客户端主动连接外部服务端; Modbus RTU 时前者是从站, 后者是主站"));
     m_pComboProtocol = new QComboBox(pCommCard);
     m_pComboProtocol->addItems(ProtocolFactory::displayNames());
     m_pComboProtocol->setCurrentIndex(static_cast<int>(m_settings.eProtocol));
     m_pEditIp = new QLineEdit(m_settings.strIp, pCommCard);
+    m_pEditIp->setMinimumWidth(110);  // 20261226 顶栏挤的时候也要看得全 IP
     m_pEditIp->setMaximumWidth(135);
     m_pEditIp->setToolTip(QStringLiteral("服务端模式: 0.0.0.0 监听所有网卡; 客户端模式: 填写远端服务端 IP (如 127.0.0.1 或 192.168.1.10)"));
     m_pSpinPort = new QSpinBox(pCommCard);
     m_pSpinPort->setRange(1, 65535);
     m_pSpinPort->setValue(m_settings.nPort);
+    m_pBtnCommOpt = new QPushButton(pCommCard);
+    m_pBtnCommOpt->setToolTip(QStringLiteral("设置串口 / 站号 (Modbus RTU)、机架 / 槽 / DB 号 (S7) 和主动连接时的读回范围"));
     m_pBtnServer = new QPushButton(pCommCard);
     m_pBtnServer->setProperty("primary", true);
     m_pChkMasterPoll = new QCheckBox(QStringLiteral("改值自动写远端"), pCommCard);
@@ -406,10 +411,13 @@ void MainWindow::buildUi()
     pCommBar->addWidget(m_pComboRole);
     pCommBar->addWidget(new QLabel(QStringLiteral("协议"), pCommCard));
     pCommBar->addWidget(m_pComboProtocol);
-    pCommBar->addWidget(new QLabel(QStringLiteral("IP"), pCommCard));
+    m_pLabelIp = new QLabel(QStringLiteral("IP"), pCommCard);
+    m_pLabelPort = new QLabel(QStringLiteral("端口"), pCommCard);
+    pCommBar->addWidget(m_pLabelIp);
     pCommBar->addWidget(m_pEditIp);
-    pCommBar->addWidget(new QLabel(QStringLiteral("端口"), pCommCard));
+    pCommBar->addWidget(m_pLabelPort);
     pCommBar->addWidget(m_pSpinPort);
+    pCommBar->addWidget(m_pBtnCommOpt);
     pCommBar->addWidget(m_pBtnServer);
     pCommBar->addWidget(m_pChkMasterPoll);
     pCommBar->addWidget(m_pLabelServer);
@@ -490,6 +498,7 @@ void MainWindow::buildUi()
 
     // ---------------- 信号 ----------------
     connect(pBtnSaveCfg, &QPushButton::clicked, this, &MainWindow::onSaveConfig);
+    connect(m_pBtnCommOpt, &QPushButton::clicked, this, &MainWindow::onEditCommOptions);
     connect(m_pBtnServer, &QPushButton::clicked, this, &MainWindow::onToggleServer);
     connect(m_pComboRole, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int nRoleIdx) {
         const bool bClient = (nRoleIdx == 1);
@@ -521,6 +530,7 @@ void MainWindow::buildUi()
     // 20261026 ZJH 关闭报文显示时通知服务端不再生成逐帧日志
     connect(m_pChkCommLog, &QCheckBox::toggled, m_pServer, &PlcServer::setFrameLogEnabled);
     m_pServer->setFrameLogEnabled(m_pChkCommLog->isChecked());
+    m_pServer->setOptions(m_settings.commOpt);  // 20261226 S7 / RTU 参数
     connect(m_pChkYDown, &QCheckBox::toggled, this, [this](bool bOn) {
         m_pAlignPage->setYDown(bOn);
         m_pPickPage->setYDown(bOn);
@@ -666,6 +676,44 @@ void MainWindow::leaveMiniMode()
     activateWindow();
 }
 
+void MainWindow::onEditCommOptions()
+{
+    CommOptionsDialog dlg(static_cast<ProtocolType>(m_pComboProtocol->currentIndex()), m_settings.commOpt, this);
+    if (dlg.exec() != QDialog::Accepted) {
+        return;
+    }
+    m_settings.commOpt = dlg.options();
+    m_pServer->setOptions(m_settings.commOpt);
+    // 运行中改参数: 按新参数重启
+    if (m_pServer->isActive()) {
+        m_pServer->stop();
+        onToggleServer();
+    }
+    updateServerUi();
+}
+
+void MainWindow::updateCommOptUi()
+{
+    const auto eType = static_cast<ProtocolType>(m_pComboProtocol->currentIndex());
+    const bool bRtu = (eType == ProtocolType::ModbusRtu);
+    const bool bS7 = (eType == ProtocolType::SiemensS7);
+    for (QWidget* pWidget : { static_cast<QWidget*>(m_pLabelIp), static_cast<QWidget*>(m_pEditIp),
+                              static_cast<QWidget*>(m_pLabelPort), static_cast<QWidget*>(m_pSpinPort) }) {
+        pWidget->setVisible(!bRtu);
+    }
+    m_pBtnCommOpt->setVisible(bRtu || bS7);
+    if (bRtu) {
+        m_pBtnCommOpt->setText(SerialUtil::text(m_settings.commOpt.serial) + QStringLiteral(" …"));
+    } else if (bS7) {
+        const S7Options& s7 = m_settings.commOpt.s7;
+        // 被动时机架 / 槽 / DB 号不起作用, 不显示
+        const QString strWord = s7.bHighWordFirst ? QStringLiteral("高字在前") : QStringLiteral("低字在前");
+        m_pBtnCommOpt->setText((m_pComboRole->currentIndex() == 1
+                                    ? QStringLiteral("机架%1 槽%2 DB%3 …").arg(s7.nRack).arg(s7.nSlot).arg(s7.nDb)
+                                    : QStringLiteral("双字%1 …").arg(strWord)));
+    }
+}
+
 void MainWindow::onToggleServer()
 {
     // 20261026 ZJH 正在监听或客户端连接中 → 停止; 否则按界面所选角色(服务端/客户端)启动
@@ -687,9 +735,12 @@ void MainWindow::onToggleServer()
 void MainWindow::onProtocolChanged(int nIndex)
 {
     const auto eType = static_cast<ProtocolType>(nIndex);
-    // 20261024 ZJH 端口还是另一协议的默认值时, 自动换成新协议的推荐端口
-    if (m_pSpinPort->value() == 8501 || m_pSpinPort->value() == 7110 || m_pSpinPort->value() == 502) {
-        m_pSpinPort->setValue(ProtocolFactory::defaultPort(eType));
+    // 20261024 ZJH 端口还是另一协议的默认值时, 自动换成新协议的推荐端口 (20261226 改为遍历全部协议, RTU 不用端口, 保持不动)
+    for (int i = 0; eType != ProtocolType::ModbusRtu && i < m_pComboProtocol->count(); ++i) {
+        if (m_pSpinPort->value() == ProtocolFactory::defaultPort(static_cast<ProtocolType>(i))) {
+            m_pSpinPort->setValue(ProtocolFactory::defaultPort(eType));
+            break;
+        }
     }
     // 20261026 ZJH 运行中切换协议: 立即按当前角色与新协议重启
     if (m_pServer->isActive()) {
@@ -698,22 +749,29 @@ void MainWindow::onProtocolChanged(int nIndex)
         } else {
             m_pServer->start(eType, m_pEditIp->text().trimmed(), m_pSpinPort->value());
         }
-        updateServerUi();
     }
+    updateServerUi();
 }
 
 void MainWindow::updateServerUi()
 {
+    updateCommOptUi();
+    const bool bRtu = (static_cast<ProtocolType>(m_pComboProtocol->currentIndex()) == ProtocolType::ModbusRtu);
     const bool bClientRole = (m_pComboRole && m_pComboRole->currentIndex() == 1);
     const bool bActive = m_pServer->isActive();
     m_pEditIp->setEnabled(!bActive);
     m_pSpinPort->setEnabled(!bActive);
-    if (!bClientRole) {
+    if (!bClientRole && bRtu) {
+        // 20261226 RTU 从站: 没有连接数, 显示串口开没开
+        m_pBtnServer->setText(bActive ? QStringLiteral("关闭串口") : QStringLiteral("打开串口"));
+        m_pLabelServer->setText(bActive ? QStringLiteral("<font color=green>● 从站运行中</font>")
+                                        : QStringLiteral("<font color=gray>● 串口未打开</font>"));
+    } else if (!bClientRole) {
         m_pBtnServer->setText(bActive ? QStringLiteral("停止监听") : QStringLiteral("开始监听"));
         m_pLabelServer->setText(bActive ? QStringLiteral("<font color=green>● 监听中  客户端 %1</font>").arg(m_pServer->clientCount())
                                         : QStringLiteral("<font color=gray>● 未监听</font>"));
     } else {
-        m_pBtnServer->setText(bActive ? QStringLiteral("断开连接") : QStringLiteral("连接服务端"));
+        m_pBtnServer->setText(bActive ? QStringLiteral("断开连接") : (bRtu ? QStringLiteral("连接从站") : QStringLiteral("连接服务端")));
         if (!bActive) {
             m_pLabelServer->setText(QStringLiteral("<font color=gray>● 未连接</font>"));
         } else if (m_pServer->isClientConnected()) {

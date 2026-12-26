@@ -174,11 +174,30 @@ bool load(const QString& strPath, AppSettings& s, QString& strErr)
 
     const QJsonObject comm = root.value("comm").toObject();
     const int nProto = comm.value("protocol").toInt(static_cast<int>(s.eProtocol));
-    s.eProtocol = (nProto >= 0 && nProto <= 6) ? static_cast<ProtocolType>(nProto) : ProtocolType::McBinary;
+    s.eProtocol = (nProto >= 0 && nProto <= static_cast<int>(ProtocolType::ModbusRtu)) ? static_cast<ProtocolType>(nProto) : ProtocolType::McBinary;
     s.bClientMode = comm.value("clientMode").toBool(s.bClientMode);
     s.bClientMasterPoll = comm.value("clientMasterPoll").toBool(s.bClientMasterPoll);
     s.strIp = comm.value("ip").toString(s.strIp);
     s.nPort = comm.value("port").toInt(s.nPort);
+    // 20261226 S7 / RTU 附加参数; 旧配置没有这些节点时用默认值, 手改出界的夹回合法范围
+    const QJsonObject serial = comm.value("serial").toObject();
+    SerialOptions& ser = s.commOpt.serial;
+    ser.strPort = serial.value("port").toString(ser.strPort);
+    ser.nBaud = std::clamp(serial.value("baud").toInt(ser.nBaud), 300, 4000000);
+    const QString strParity = serial.value("parity").toString(QString(ser.chParity)).toUpper();
+    ser.chParity = (strParity == "E" || strParity == "O") ? strParity[0] : QChar('N');
+    ser.nStopBits = serial.value("stopBits").toInt(ser.nStopBits) == 2 ? 2 : 1;
+    ser.nStation = std::clamp(serial.value("station").toInt(ser.nStation), 1, 247);
+    const QJsonObject s7 = comm.value("s7").toObject();
+    s.commOpt.s7.nRack = std::clamp(s7.value("rack").toInt(s.commOpt.s7.nRack), 0, 7);
+    s.commOpt.s7.nSlot = std::clamp(s7.value("slot").toInt(s.commOpt.s7.nSlot), 0, 31);
+    s.commOpt.s7.nDb = std::clamp(s7.value("db").toInt(s.commOpt.s7.nDb), 1, 65535);
+    s.commOpt.s7.bHighWordFirst = s7.value("highWordFirst").toBool(s.commOpt.s7.bHighWordFirst);
+    const QJsonObject readBack = comm.value("readBack").toObject();
+    ReadBackOptions& rb = s.commOpt.readBack;
+    rb.nStart = std::clamp(readBack.value("start").toInt(rb.nStart), 0, 65535);
+    rb.nCount = std::clamp(readBack.value("count").toInt(rb.nCount), 1, 65536 - rb.nStart);
+    rb.nIntervalMs = std::clamp(readBack.value("intervalMs").toInt(rb.nIntervalMs), 0, 60000);
     s.bAutoStart = comm.value("autoStart").toBool(s.bAutoStart);
 
     stageFromJson(root.value("alignStage").toObject(), s.alignStage);
@@ -302,7 +321,17 @@ bool save(const QString& strPath, const AppSettings& s, QString& strErr)
                                 { "clientMode", s.bClientMode },
                                 { "clientMasterPoll", s.bClientMasterPoll },
                                 { "ip", s.strIp },
-                                { "port", s.nPort }, { "autoStart", s.bAutoStart } };
+                                { "port", s.nPort }, { "autoStart", s.bAutoStart },
+                                { "serial", QJsonObject{ { "port", s.commOpt.serial.strPort }, { "baud", s.commOpt.serial.nBaud },
+                                                         { "parity", QString(s.commOpt.serial.chParity) },
+                                                         { "stopBits", s.commOpt.serial.nStopBits },
+                                                         { "station", s.commOpt.serial.nStation } } },
+                                { "s7", QJsonObject{ { "rack", s.commOpt.s7.nRack }, { "slot", s.commOpt.s7.nSlot },
+                                                     { "db", s.commOpt.s7.nDb },
+                                                     { "highWordFirst", s.commOpt.s7.bHighWordFirst } } },
+                                { "readBack", QJsonObject{ { "start", s.commOpt.readBack.nStart },
+                                                           { "count", s.commOpt.readBack.nCount },
+                                                           { "intervalMs", s.commOpt.readBack.nIntervalMs } } } };
     root["alignStage"] = stageToJson(s.alignStage);
     root["pickStage"] = stageToJson(s.pickStage);
     root["alignScene"] = QJsonObject{

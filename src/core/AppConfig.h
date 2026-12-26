@@ -28,6 +28,7 @@ struct AppSettings {
     bool bClientMasterPoll = true;                    // 20261026 ZJH 客户端模式下是否主动轮询/同步远端寄存器
     QString strIp = QStringLiteral("0.0.0.0");        // 服务端监听 IP 或 客户端目标 IP
     int nPort = 7110;                                 // 端口
+    CommOptions commOpt;                              // 20261226 串口 / S7 / 读回参数
     bool bAutoStart = true;                           // 启动时自动开始监听/连接
 
     StageSettings alignStage;  // 对位平台

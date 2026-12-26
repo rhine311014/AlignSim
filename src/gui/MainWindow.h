@@ -64,7 +64,9 @@ private:
     void buildUi();                    // 构建界面
     void applySettingsToCore();        // 配置 → 核心对象
     void collectSettingsFromCore();    // 核心对象 → 配置
-    void updateServerUi();             // 刷新启停按钮/状态
+    void updateServerUi();
+    void onEditCommOptions();  // 20261226 编辑 S7 / RTU 参数
+    void updateCommOptUi();    // 20261226 按协议显示 IP / 端口 或 参数按钮             // 刷新启停按钮/状态
     void flushLog();                   // 20261026 ZJH 把排队的日志一次性写入日志框
     void applyHotkeys();               // 20261108 ZJH 按配置注册/注销全局热键
 
@@ -92,6 +94,9 @@ private:
     QComboBox* m_pComboProtocol = nullptr;
     QLineEdit* m_pEditIp = nullptr;
     QSpinBox* m_pSpinPort = nullptr;
+    QLabel* m_pLabelIp = nullptr;          // 20261226 "IP" / "端口" 标签: 选 RTU 时和输入框一起隐藏
+    QLabel* m_pLabelPort = nullptr;
+    QPushButton* m_pBtnCommOpt = nullptr;  // 20261226 S7 / RTU 参数 (按钮文字就是当前参数)
     QPushButton* m_pBtnServer = nullptr;
     QLabel* m_pLabelServer = nullptr;
     QCheckBox* m_pChkYDown = nullptr;

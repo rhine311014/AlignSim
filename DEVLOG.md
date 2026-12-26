@@ -1,5 +1,19 @@
 # 开发记录
 
+## [2026-12-26]
+
+### 17:10 - 新增西门子 S7 和 Modbus RTU
+- **修改文件**: `src/comm/CommOptions.h`, `src/comm/S7Protocol.h/.cpp`, `src/comm/ModbusRtuProtocol.h/.cpp`, `src/comm/MasterLink.h/.cpp`, `src/comm/SerialSlave.h/.cpp`, `src/gui/CommOptionsDialog.h/.cpp`, `tests/test_s7_rtu.cpp` (以上新增), `src/comm/ProtocolFactory.h/.cpp`, `src/comm/PlcServer.h/.cpp`, `src/core/RegisterBank.h/.cpp`, `src/core/AppConfig.h/.cpp`, `src/gui/MainWindow.h/.cpp`, `tests/test_minipanel.cpp`, `CMakeLists.txt`, `联调说明.md`
+- **修改类型**: 新增 / 修改
+- **修改内容**: 协议下拉加「西门子 S7」(枚举 7, 端口 102) 和「Modbus RTU (串口)」(枚举 8), 都能扮演 PLC 也能主动连接。S7: DBW(2n) = Dn, 双字顺序可选 (默认低字在前); RTU: 功能码处理复用 Modbus TCP。主动连接走新的 MasterLink: 一问一答、超时、重连、写入按值排队拆帧、定时读回 (发请求后本机改过的字不覆盖); 其余协议的主动连接代码没动 (一次改动超过 64 字只推前 64 字的限制仍在)。新依赖 Qt SerialPort。未与真 PLC / 真串口联调
+- **关联功能**: PLC 通信
+
+### 16:55 - 合入对位测试产品
+- **修改文件**: `DEVLOG.md` (合并冲突, 两边记录都保留)
+- **修改类型**: 合并
+- **修改内容**: 588160b (对位测试产品) 合到已含拍完放行 (PR 4) 的 main 上, 代码无冲突; Qt 6.12.1 + VS 2026 全量编译 0 警告, ctest 8/8 (补上了 12-12 那次合并后没做的重编重测)
+- **关联功能**: 对位模拟、枢视协议 v0.6
+
 ## [2026-12-13]
 
 ### 17:37 - 对位测试产品
