@@ -11,6 +11,7 @@
 //                    四周留 1 模块黑边; 内容 "X,Y V1 P<格距> MM" (X,Y = 角点格坐标, 0 起, 左上为原点)
 //                    网格: X、Y 同为码间距 s 的整数倍, 或同为 s/2 的奇数倍 (相邻两排错开半个间距)
 //                    相机只拍到局部时也能由码确定角点的绝对坐标 (Halcon find_data_code_2d 原生可读)
+//   其余板型 (康耐视 / Halcon 六角 / ChArUco / ArUco / AprilGrid 等) 的几何见 CalibPatterns.h
 //
 // 精度要点: 屏幕/PNG 输出时格距为整数像素; 棋盘格关闭抗锯齿, 边缘正好落在像素边界;
 //           圆点开启抗锯齿 (对称灰度过渡不改变质心, 反而提高亚像素精度)
@@ -32,6 +33,31 @@ enum class BoardType {
     CircleAsymmetric = 2,  // 非对称圆点阵列 (OpenCV)
     HalconCircle = 3,      // Halcon 风格圆点板
     DmChessboard = 4,      // DM 码棋盘格
+    CognexDm = 5,          // 康耐视 DataMatrix 棋盘格 (中心原点, 坐标带正负号)
+    CognexL = 6,           // 康耐视 L 形基准棋盘格
+    CognexDotGrid = 7,     // 康耐视圆点阵 (双密度行列定原点)
+    HalconHex = 8,         // Halcon 六角排列圆点板 (create_caltab)
+    Charuco = 9,           // OpenCV ChArUco
+    ArucoGrid = 10,        // OpenCV ArUco / AprilTag 网格 (GridBoard)
+    AprilGrid = 11,        // Kalibr AprilGrid (tag36h11)
+    RadonChessboard = 12,  // OpenCV 带圆点标记棋盘格 (findChessboardCornersSB)
+    LineGrid = 13,         // 网格线
+    CrossGrid = 14,        // 十字阵列
+    RingGrid = 15,         // 圆环阵列
+};
+inline constexpr int s_nBoardTypeCount = 16;  // 图案种类数
+
+// 20261230 标记字典 (数值写入配置)
+enum class MarkerDict {
+    Aruco4x4 = 0,       // DICT_4X4_1000 (_50/_100/_250 是它的前缀, 编号通用)
+    Aruco5x5 = 1,       // DICT_5X5_1000
+    Aruco6x6 = 2,       // DICT_6X6_1000
+    Aruco7x7 = 3,       // DICT_7X7_1000
+    ArucoOriginal = 4,  // DICT_ARUCO_ORIGINAL
+    April16h5 = 5,      // DICT_APRILTAG_16h5
+    April25h9 = 6,      // DICT_APRILTAG_25h9
+    April36h11 = 7,     // DICT_APRILTAG_36h11
+    ArucoMip36h12 = 8,  // DICT_ARUCO_MIP_36h12
 };
 
 // 20261103 ZJH 标定板参数
@@ -44,7 +70,16 @@ struct CalibBoardSpec {
     int nCodeSpacing = 10;        // DM 码间距 (格, 偶数 ≥ 4; 同排相邻码间隔, 相邻排错开一半)
     double dCodePitchMm = 0.0;    // 写入 DM 码内容的格距 (mm); ≤ 0 时写 0
     int nMarginPitch = 1;         // 四周白色留白 (以格距为单位; 识别算法需要静区)
-    bool bInvert = false;         // 黑白反色
+    bool bInvert = false;         // 黑白反色 (Halcon 六角板默认黑底白点, 反色后为白底黑点)
+    // 20261230 以下为新板型参数
+    MarkerDict eDict = MarkerDict::Aruco4x4;  // ChArUco / ArUco 网格的标记字典
+    int nFirstId = 0;             // 第一个标记的编号 (ChArUco / ArUco 网格)
+    double dMarkerRatio = 0.75;   // 标记边长 / 格距 (ChArUco / ArUco 网格 / AprilGrid)
+    double dLineRatio = 0.05;     // 线宽 / 格距 (网格线 / 十字)
+    bool bCharucoLegacy = false;  // ChArUco 旧版排布 (OpenCV 4.6 之前; 只在行数为偶数时有差别)
+    QString strLabel;             // 印在图案下方留白里的文字 (空 = 不印; 留白为 0 时不印)
+    bool bImagePrintPitch = false;  // 导出图像的 DPI 和码内格距按打印格距 (false = 按屏幕点距)
+    int nLabelRepeat = 0;         // 文字重复间隔 (格); 0 = 只印一处, 居中
 };
 
 namespace CalibBoard {
@@ -98,5 +133,12 @@ QString dmCodeText(const CalibBoardSpec& spec, int nX, int nY);
 
 // 20261103 ZJH 图案显示名
 QString typeName(BoardType eType);
+
+// 20261230 带 DataMatrix 码的棋盘格 (两种坐标约定)
+bool isDmBoard(BoardType eType);
+// 20261230 放得下时码内坐标原点所在的角点 (列, 行): 中心原点板为中心角点, 其余为 (0, 0)
+QPoint dmOrigin(const CalibBoardSpec& spec);
+// 20261230 与原厂样板一致的参数: 96×96 格, 2 mm, 码间距 10, 码坐标 ±48 (整个图案 192×192 mm); 其余参数沿用 base
+CalibBoardSpec cognexDmPreset(const CalibBoardSpec& base);
 
 }  // namespace CalibBoard

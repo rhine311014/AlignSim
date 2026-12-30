@@ -1,6 +1,8 @@
 // 20261103 ZJH CalibBoardPage 实现
 #include "gui/CalibBoardPage.h"
 
+#include "sim/CalibPatterns.h"
+
 #include "gui/AlignView.h"
 
 #include <QCheckBox>
@@ -16,6 +18,7 @@
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMessageBox>
 #include <QPainter>
 #include <QPlainTextEdit>
@@ -233,9 +236,10 @@ CalibBoardPage::CalibBoardPage(QWidget* pParent)
     auto* pTopRow1 = new QHBoxLayout();
     pTopRow1->setSpacing(8);
     m_pComboType = new QComboBox(pToolbarCard);
-    m_pComboType->addItems({ CalibBoard::typeName(BoardType::Chessboard), CalibBoard::typeName(BoardType::CircleSymmetric),
-                             CalibBoard::typeName(BoardType::CircleAsymmetric), CalibBoard::typeName(BoardType::HalconCircle),
-                             CalibBoard::typeName(BoardType::DmChessboard) });
+    for (int i = 0; i < s_nBoardTypeCount; ++i) {  // 下拉序号 = BoardType 数值
+        m_pComboType->addItem(CalibBoard::typeName(static_cast<BoardType>(i)));
+    }
+    m_pComboType->setMaxVisibleItems(s_nBoardTypeCount);
     m_pSpinCols = makeIntSpin(2, 200, 10, pToolbarCard);
     m_pSpinRows = makeIntSpin(2, 200, 7, pToolbarCard);
     m_pSpinPitchPx = makeIntSpin(4, 2000, 40, pToolbarCard);
@@ -350,6 +354,11 @@ CalibBoardPage::CalibBoardPage(QWidget* pParent)
     auto* pGrpDetail = new QGroupBox(QStringLiteral("图案细节与显示器点距校准"), pTabParam);
     auto* pDetailForm = new QFormLayout(pGrpDetail);
     pDetailForm->setSpacing(8);
+    m_pDetailForm = pDetailForm;
+    auto* pBtnPreset = new QPushButton(QStringLiteral("填入样板参数 (96×96 格, 2 mm)"), pGrpDetail);
+    pBtnPreset->setToolTip(QStringLiteral("按康耐视 192 mm / 2 mm 板: 96×96 格, 码间距 10 格, 码坐标以板中心为原点, PDF 格距 2 mm"));
+    m_pPresetRow = pBtnPreset;
+    pDetailForm->addRow(QStringLiteral("康耐视 DM 板"), pBtnPreset);
     m_pSpinRatio = makeSpin(0.1, 0.9, 2, 0.5, pGrpDetail);
     pDetailForm->addRow(QStringLiteral("圆直径 / 圆心距"), m_pSpinRatio);
     m_pSpinCodeSpacing = makeIntSpin(4, 100, 10, pGrpDetail);
@@ -360,6 +369,35 @@ CalibBoardPage::CalibBoardPage(QWidget* pParent)
     m_pSpinMargin = makeIntSpin(0, 10, 1, pGrpDetail);
     m_pSpinMargin->setSuffix(QStringLiteral(" 格"));
     pDetailForm->addRow(QStringLiteral("四周静区留白"), m_pSpinMargin);
+
+    // 20261230 标记类 / 线条类板型参数
+    m_pComboDict = new QComboBox(pGrpDetail);
+    for (int i = 0; i <= static_cast<int>(MarkerDict::ArucoMip36h12); ++i) {
+        m_pComboDict->addItem(CalibPatterns::dictName(static_cast<MarkerDict>(i)));
+    }
+    m_pComboDict->setToolTip(QStringLiteral("DICT_nXn_50 / _100 / _250 与同规格 _1000 的前若干个编号相同, 选 _1000 即可"));
+    pDetailForm->addRow(QStringLiteral("标记字典"), m_pComboDict);
+    m_pSpinFirstId = makeIntSpin(0, 1023, 0, pGrpDetail);
+    pDetailForm->addRow(QStringLiteral("起始编号"), m_pSpinFirstId);
+    m_pSpinMarkerRatio = makeSpin(0.3, 0.95, 4, 0.75, pGrpDetail);
+    m_pSpinMarkerRatio->setSingleStep(0.05);
+    m_pSpinMarkerRatio->setToolTip(QStringLiteral("AprilGrid: Kalibr 默认 tagSpacing 0.3 对应 1 / 1.3 = 0.7692"));
+    pDetailForm->addRow(QStringLiteral("标记边长 / 格距"), m_pSpinMarkerRatio);
+    m_pSpinLineRatio = makeSpin(0.01, 0.3, 3, 0.05, pGrpDetail);
+    m_pSpinLineRatio->setSingleStep(0.01);
+    pDetailForm->addRow(QStringLiteral("线宽 / 格距"), m_pSpinLineRatio);
+    m_pChkLegacy = new QCheckBox(QStringLiteral("OpenCV 4.6 之前的排布"), pGrpDetail);
+    pDetailForm->addRow(QStringLiteral("ChArUco 旧版"), m_pChkLegacy);
+    m_pEditLabel = new QLineEdit(pGrpDetail);
+    m_pEditLabel->setPlaceholderText(QStringLiteral("印在图案下方, 留空不印"));
+    m_pSpinLabelRepeat = makeIntSpin(0, 200, 0, pGrpDetail);
+    m_pSpinLabelRepeat->setSpecialValueText(QStringLiteral("只印一处"));
+    m_pSpinLabelRepeat->setPrefix(QStringLiteral("每 "));
+    m_pSpinLabelRepeat->setSuffix(QStringLiteral(" 格"));
+    auto* pLabelRow = new QHBoxLayout();
+    pLabelRow->addWidget(m_pEditLabel, 1);
+    pLabelRow->addWidget(m_pSpinLabelRepeat);
+    pDetailForm->addRow(QStringLiteral("板边文字"), pLabelRow);
 
     m_pComboScreen = new QComboBox(pGrpDetail);
     pDetailForm->addRow(QStringLiteral("目标显示器"), m_pComboScreen);
@@ -389,8 +427,11 @@ CalibBoardPage::CalibBoardPage(QWidget* pParent)
     m_pSpinPrintMm->setSuffix(QStringLiteral(" mm"));
     m_pSpinPrintMm->setToolTip(QStringLiteral("PDF 打印用的格距; 打印时选「实际大小 / 100%」, 打印后用卡尺复核"));
     pExportForm->addRow(QStringLiteral("PDF 矢量打印格距"), m_pSpinPrintMm);
+    m_pChkImagePrint = new QCheckBox(QStringLiteral("导出图像也按此格距 (DPI 与码内格距)"), pGrpExport);
+    m_pChkImagePrint->setToolTip(QStringLiteral("勾选: 图像直接给视觉软件或打印用, 码内写打印格距;\n不勾: 图像用于在屏上 1:1 显示, 码内写屏上实际格距"));
+    pExportForm->addRow(m_pChkImagePrint);
     auto* pExportRow = new QHBoxLayout();
-    auto* pBtnPng = new QPushButton(QStringLiteral("导出当前 PNG"), pGrpExport);
+    auto* pBtnPng = new QPushButton(QStringLiteral("导出当前图像"), pGrpExport);
     auto* pBtnPdf = new QPushButton(QStringLiteral("导出矢量 PDF"), pGrpExport);
     auto* pBtnTxt = new QPushButton(QStringLiteral("导出参数 TXT"), pGrpExport);
     pExportRow->addWidget(pBtnPng);
@@ -436,7 +477,14 @@ CalibBoardPage::CalibBoardPage(QWidget* pParent)
     pSplitter->setSizes({ 780, 480 });
 
     // ---------- 信号连接 ----------
-    for (QSpinBox* pSpin : { m_pSpinCols, m_pSpinRows, m_pSpinPitchPx, m_pSpinMargin }) {
+    connect(pBtnPreset, &QPushButton::clicked, this, &CalibBoardPage::onApplyCognexPreset);
+    for (QDoubleSpinBox* pSpin : { m_pSpinMarkerRatio, m_pSpinLineRatio }) {
+        connect(pSpin, qOverload<double>(&QDoubleSpinBox::valueChanged), this, &CalibBoardPage::onParamsChanged);
+    }
+    connect(m_pComboDict, qOverload<int>(&QComboBox::currentIndexChanged), this, &CalibBoardPage::onParamsChanged);
+    connect(m_pChkLegacy, &QCheckBox::toggled, this, &CalibBoardPage::onParamsChanged);
+    connect(m_pEditLabel, &QLineEdit::editingFinished, this, &CalibBoardPage::onParamsChanged);
+    for (QSpinBox* pSpin : { m_pSpinCols, m_pSpinRows, m_pSpinPitchPx, m_pSpinMargin, m_pSpinFirstId, m_pSpinLabelRepeat }) {
         connect(pSpin, qOverload<int>(&QSpinBox::valueChanged), this, &CalibBoardPage::onParamsChanged);
     }
     connect(m_pSpinRatio, qOverload<double>(&QDoubleSpinBox::valueChanged), this, &CalibBoardPage::onParamsChanged);
@@ -536,6 +584,11 @@ double CalibBoardPage::effectivePixelPitchMm() const
     return m_pSpinPixelPitch->value() > 0.0 ? m_pSpinPixelPitch->value() : systemPixelPitchMm();
 }
 
+double CalibBoardPage::exportPixelPitchMm() const
+{
+    return m_pChkImagePrint->isChecked() ? m_pSpinPrintMm->value() / m_pSpinPitchPx->value() : effectivePixelPitchMm();
+}
+
 void CalibBoardPage::onScreenChanged()
 {
     QScreen* pScreen = selectedScreen();
@@ -604,6 +657,14 @@ CalibBoardSpec CalibBoardPage::spec() const
     spec.dCodePitchMm = spec.nPitchPx * effectivePixelPitchMm();
     spec.nMarginPitch = m_pSpinMargin->value();
     spec.bInvert = m_pChkInvert->isChecked();
+    spec.eDict = static_cast<MarkerDict>(m_pComboDict->currentIndex());
+    spec.nFirstId = m_pSpinFirstId->value();
+    spec.dMarkerRatio = m_pSpinMarkerRatio->value();
+    spec.dLineRatio = m_pSpinLineRatio->value();
+    spec.bCharucoLegacy = m_pChkLegacy->isChecked();
+    spec.strLabel = m_pEditLabel->text();
+    spec.bImagePrintPitch = m_pChkImagePrint->isChecked();
+    spec.nLabelRepeat = m_pSpinLabelRepeat->value();
     return CalibBoard::normalized(spec);  // 返回合法化参数
 }
 
@@ -623,7 +684,17 @@ void CalibBoardPage::setSettings(const CalibBoardSpec& specIn, double dPixelPitc
     {
         // 20261103 ZJH 批量回填时屏蔽信号, 最后统一刷新一次
         const QSignalBlocker b1(m_pComboType), b2(m_pSpinCols), b3(m_pSpinRows), b4(m_pSpinPitchPx), b5(m_pSpinRatio),
-            b6(m_pSpinMargin), b7(m_pChkInvert), b8(m_pSpinPixelPitch), b9(m_pSpinCodeSpacing);
+            b6(m_pSpinMargin), b7(m_pChkInvert), b8(m_pSpinPixelPitch), b9(m_pSpinCodeSpacing),
+            b10(m_pComboDict), b11(m_pSpinFirstId), b12(m_pSpinMarkerRatio), b13(m_pSpinLineRatio), b14(m_pChkLegacy),
+            b15(m_pSpinLabelRepeat);
+        m_pComboDict->setCurrentIndex(static_cast<int>(spec.eDict));
+        m_pSpinFirstId->setValue(spec.nFirstId);
+        m_pSpinMarkerRatio->setValue(spec.dMarkerRatio);
+        m_pSpinLineRatio->setValue(spec.dLineRatio);
+        m_pChkLegacy->setChecked(spec.bCharucoLegacy);
+        m_pChkImagePrint->setChecked(spec.bImagePrintPitch);
+        m_pEditLabel->setText(spec.strLabel);
+        m_pSpinLabelRepeat->setValue(spec.nLabelRepeat);
         m_pComboType->setCurrentIndex(static_cast<int>(spec.eType));
         m_pSpinCols->setValue(spec.nCols);
         m_pSpinRows->setValue(spec.nRows);
@@ -636,6 +707,11 @@ void CalibBoardPage::setSettings(const CalibBoardSpec& specIn, double dPixelPitc
     }
     m_pSpinPrintMm->setValue(dPrintPitchMm > 0.0 ? dPrintPitchMm : 10.0);
     onParamsChanged();
+}
+
+void CalibBoardPage::onApplyCognexPreset()
+{
+    setSettings(CalibBoard::cognexDmPreset(spec()), m_pSpinPixelPitch->value(), 2.0);
 }
 
 void CalibBoardPage::onPoseChanged()
@@ -653,9 +729,19 @@ void CalibBoardPage::onPoseChanged()
 void CalibBoardPage::onParamsChanged()
 {
     const CalibBoardSpec board = spec();
-    const bool bCircle = board.eType != BoardType::Chessboard && board.eType != BoardType::DmChessboard;
-    m_pSpinRatio->setEnabled(bCircle);  // 直径比只对圆点有效
-    m_pSpinCodeSpacing->setEnabled(board.eType == BoardType::DmChessboard);  // 码间距只对 DM 码棋盘格有效
+    // 20261230 只显示当前图案用得到的参数行 (六角板直径比固定为 1/2)
+    const BoardType t = board.eType;
+    const bool bDict = t == BoardType::Charuco || t == BoardType::ArucoGrid;
+    m_pDetailForm->setRowVisible(m_pPresetRow, t == BoardType::CognexDm);
+    m_pDetailForm->setRowVisible(m_pSpinRatio, t == BoardType::CircleSymmetric || t == BoardType::CircleAsymmetric
+                                                   || t == BoardType::HalconCircle || t == BoardType::CognexDotGrid
+                                                   || t == BoardType::RingGrid);
+    m_pDetailForm->setRowVisible(m_pSpinCodeSpacing, CalibBoard::isDmBoard(t));
+    m_pDetailForm->setRowVisible(m_pComboDict, bDict);
+    m_pDetailForm->setRowVisible(m_pSpinFirstId, bDict);
+    m_pDetailForm->setRowVisible(m_pSpinMarkerRatio, bDict || t == BoardType::AprilGrid);
+    m_pDetailForm->setRowVisible(m_pSpinLineRatio, t == BoardType::LineGrid || t == BoardType::CrossGrid);
+    m_pDetailForm->setRowVisible(m_pChkLegacy, t == BoardType::Charuco);
     const double dPitchMm = effectivePixelPitchMm();
     const QImage img = CalibBoard::render(board, dPitchMm);
     m_pPreview->setBoard(img, board);
@@ -688,7 +774,11 @@ void CalibBoardPage::onParamsChanged()
                        .arg(sizeScreen.width()).arg(sizeScreen.height());
     }
     // 20261109 ZJH DM 码太少: 视觉至少 2 个码才定得出姿态 (现场 14×7 + 间距 10 只有 1 个码)
-    if (board.eType == BoardType::DmChessboard) {
+    if (CalibPatterns::markersNeeded(board) > CalibPatterns::markersAvailable(board)) {
+        strInfo += QStringLiteral("<br><font color='#DC2626'>⚠ 需要 %1 个标记, 字典只剩 %2 个编号可用, 多出的位置是空的; 请减少行列数、起始编号或换字典</font>")
+                       .arg(CalibPatterns::markersNeeded(board)).arg(CalibPatterns::markersAvailable(board));
+    }
+    if (CalibBoard::isDmBoard(board.eType)) {
         const int nCodes = static_cast<int>(CalibBoard::dmCodeCorners(board).size());  // 板上码数
         if (nCodes < CalibBoard::s_nMinDmCodes) {
             strInfo += QStringLiteral("<br><font color='#DC2626'>⚠ 板上只有 %1 个 DM 码 (建议 ≥ %2), 视觉至少要 2 个才定得出姿态; 请减小「DM 码间距」或点「铺满目标屏」自动调整</font>")
@@ -783,16 +873,19 @@ void CalibBoardPage::onExportPng()
 {
     const CalibBoardSpec board = spec();
     const QString strPath = QFileDialog::getSaveFileName(
-        this, QStringLiteral("导出 PNG"),
+        this, QStringLiteral("导出图像"),
         QStringLiteral("标定板_%1_%2x%3_%4px.png").arg(CalibBoard::typeName(board.eType)).arg(board.nCols).arg(board.nRows).arg(board.nPitchPx),
-        QStringLiteral("PNG (*.png)"));
+        QStringLiteral("PNG (*.png);;BMP (*.bmp)"));
     if (strPath.isEmpty()) {
         return;
     }
-    const QImage img = renderBoardWithPose(board, effectivePixelPitchMm(),
+    CalibBoardSpec boardOut = board;
+    boardOut.dCodePitchMm = 0.0;  // 码内格距由 render 按导出点距推算
+    const QImage img = renderBoardWithPose(boardOut, exportPixelPitchMm(),
                                            m_pSpinPitchDeg->value(), m_pSpinYawDeg->value(), m_pSpinRollDeg->value());
-    if (!img.save(strPath, "PNG")) {
-        QMessageBox::warning(this, QStringLiteral("导出 PNG"), QStringLiteral("保存失败: %1").arg(strPath));
+    // 20261230 格式按扩展名 (灰度 8 位), 没写扩展名时存 PNG
+    if (!img.save(strPath, strPath.endsWith(QStringLiteral(".bmp"), Qt::CaseInsensitive) ? "BMP" : "PNG")) {
+        QMessageBox::warning(this, QStringLiteral("导出图像"), QStringLiteral("保存失败: %1").arg(strPath));
     }
 }
 
@@ -805,8 +898,9 @@ void CalibBoardPage::onExportBatchPoses()
     if (strDir.isEmpty()) {
         return;
     }
-    const CalibBoardSpec board = spec();
-    const double dPitchMm = effectivePixelPitchMm();
+    CalibBoardSpec board = spec();
+    board.dCodePitchMm = 0.0;  // 码内格距由 render 按导出点距推算
+    const double dPitchMm = exportPixelPitchMm();
     int nSaved = 0;
     for (int i = 0; i < kStandardPoseCount; ++i) {
         const Pose3DPreset& p = kStandardPoses[i];

@@ -46,6 +46,8 @@ add_library(alignsim_core STATIC
     src/sim/PickScene.h            src/sim/PickScene.cpp
     src/sim/CalibRecorder.h        src/sim/CalibRecorder.cpp
     src/sim/CalibBoard.h           src/sim/CalibBoard.cpp
+    src/sim/CalibPatterns.h        src/sim/CalibPatterns.cpp
+    src/sim/MarkerDictData.h
     src/sim/DataMatrix.h           src/sim/DataMatrix.cpp
     src/core/AppConfig.h           src/core/AppConfig.cpp
 )

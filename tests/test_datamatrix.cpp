@@ -59,6 +59,24 @@ private slots:
             QCOMPARE(sym.dark(i, n - 1), i % 2 == 1);  // 右列交替, 右下黑
         }
     }
+
+    void compactEncoding()
+    {
+        // 20261230 码字与康耐视标定板实物照片解码结果一致
+        std::vector<int> vecCw;
+        bool bOpen = false;
+        QVERIFY(DataMatrix::encodeCompact("-15,45 V1 P2 MM", vecCw, bOpen));
+        QVERIFY(bOpen);
+        QCOMPARE(vecCw, (std::vector<int>{ 46, 145, 45, 175, 230, 24, 62, 23, 79, 22, 235 }));
+        QVERIFY(DataMatrix::encodeEdifact("-5,45 V1 P2 MM", vecCw));
+        QCOMPARE(vecCw, (std::vector<int>{ 240, 183, 91, 52, 214, 5, 177, 129, 12, 160, 78, 78 }));
+        DmSymbol sym;
+        std::string strErr;
+        for (const char* szText : { "0,0 V1 P2 MM", "-45,-45 V1 P2 MM", "-5,45 V1 P2 MM" }) {
+            QVERIFY(DataMatrix::encode(szText, sym, strErr, 0, true));
+            QCOMPARE(sym.nSize, 16);
+        }
+    }
 };
 
 QTEST_MAIN(TestDataMatrix)
