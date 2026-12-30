@@ -240,7 +240,7 @@ bool load(const QString& strPath, AppSettings& s, QString& strErr)
     const QJsonObject board = root.value("calibBoard").toObject();
     // 20261108 ZJH 上限含 DM 码棋盘格 (4), 原上限 3 会把保存的 DM 板读成 Halcon 板
     s.calibBoard.eType = static_cast<BoardType>(std::clamp(board.value("type").toInt(static_cast<int>(s.calibBoard.eType)), 0,
-                                                           static_cast<int>(BoardType::DmChessboard)));
+                                                           s_nBoardTypeCount - 1));
     s.calibBoard.nCols = board.value("cols").toInt(s.calibBoard.nCols);
     s.calibBoard.nRows = board.value("rows").toInt(s.calibBoard.nRows);
     s.calibBoard.nPitchPx = board.value("pitchPx").toInt(s.calibBoard.nPitchPx);
@@ -248,6 +248,15 @@ bool load(const QString& strPath, AppSettings& s, QString& strErr)
     s.calibBoard.nCodeSpacing = board.value("codeSpacing").toInt(s.calibBoard.nCodeSpacing);  // 缺省保留默认 10
     s.calibBoard.nMarginPitch = board.value("margin").toInt(s.calibBoard.nMarginPitch);
     s.calibBoard.bInvert = board.value("invert").toBool(s.calibBoard.bInvert);
+    // 20261230 新板型参数 (旧配置没有时保留默认)
+    s.calibBoard.eDict = static_cast<MarkerDict>(board.value("dict").toInt(static_cast<int>(s.calibBoard.eDict)));
+    s.calibBoard.nFirstId = board.value("firstId").toInt(s.calibBoard.nFirstId);
+    s.calibBoard.dMarkerRatio = board.value("markerRatio").toDouble(s.calibBoard.dMarkerRatio);
+    s.calibBoard.dLineRatio = board.value("lineRatio").toDouble(s.calibBoard.dLineRatio);
+    s.calibBoard.bCharucoLegacy = board.value("charucoLegacy").toBool(s.calibBoard.bCharucoLegacy);
+    s.calibBoard.strLabel = board.value("label").toString(s.calibBoard.strLabel);
+    s.calibBoard.bImagePrintPitch = board.value("imagePrintPitch").toBool(s.calibBoard.bImagePrintPitch);
+    s.calibBoard.nLabelRepeat = board.value("labelRepeat").toInt(s.calibBoard.nLabelRepeat);
     s.calibBoard = CalibBoard::normalized(s.calibBoard);
     s.dBoardPixelPitchMm = std::max(0.0, board.value("pixelPitchMm").toDouble(s.dBoardPixelPitchMm));
     s.dBoardPrintPitchMm = board.value("printPitchMm").toDouble(s.dBoardPrintPitchMm);
@@ -315,6 +324,10 @@ bool save(const QString& strPath, const AppSettings& s, QString& strErr)
         { "type", static_cast<int>(s.calibBoard.eType) }, { "cols", s.calibBoard.nCols }, { "rows", s.calibBoard.nRows },
         { "pitchPx", s.calibBoard.nPitchPx }, { "circleRatio", s.calibBoard.dCircleRatio },
         { "codeSpacing", s.calibBoard.nCodeSpacing },
+        { "dict", static_cast<int>(s.calibBoard.eDict) }, { "firstId", s.calibBoard.nFirstId },
+        { "markerRatio", s.calibBoard.dMarkerRatio }, { "lineRatio", s.calibBoard.dLineRatio },
+        { "charucoLegacy", s.calibBoard.bCharucoLegacy }, { "imagePrintPitch", s.calibBoard.bImagePrintPitch },
+        { "label", s.calibBoard.strLabel }, { "labelRepeat", s.calibBoard.nLabelRepeat },
         { "margin", s.calibBoard.nMarginPitch }, { "invert", s.calibBoard.bInvert },
         { "pixelPitchMm", s.dBoardPixelPitchMm }, { "printPitchMm", s.dBoardPrintPitchMm } };
     root["ui"] = QJsonObject{ { "viewYDown", s.bViewYDown }, { "registerStart", s.nRegisterViewStart } };

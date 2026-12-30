@@ -1,6 +1,7 @@
 // 20261103 ZJH CalibBoard 实现
 #include "sim/CalibBoard.h"
 
+#include "sim/CalibPatterns.h"
 #include "sim/DataMatrix.h"
 
 #include <QFile>
@@ -12,7 +13,8 @@
 #include <cmath>
 
 namespace {
-constexpr double s_dHalconFrame = 0.15;  // Halcon 风格边框厚度 (格距)
+constexpr double s_dHalconFrame = 0.25;     // Halcon 边框厚度 (格距; 20261230 改为 gen_caltab 的实际值)
+constexpr double s_dHalconTriangle = 0.5;   // 左上定向三角在框内的直角边长 (格距; 同上)
 constexpr int s_nPdfResolution = 1200;   // PDF 绘制分辨率 (dpi), 仅影响内部坐标精度, 输出为矢量
 }
 
@@ -28,12 +30,33 @@ CalibBoardSpec normalized(const CalibBoardSpec& spec)
     out.dCircleRatio = std::clamp(out.dCircleRatio, 0.1, 0.9);
     out.nCodeSpacing = std::clamp(out.nCodeSpacing / 2 * 2, 4, 100);  // 取偶数, 保证错排位置为整数角点
     out.nMarginPitch = std::clamp(out.nMarginPitch, 0, 10);
+    // 20261230 新板型: 保证放得下基准图形 / 定位图形, 编号不越界
+    out.eType = static_cast<BoardType>(std::clamp(static_cast<int>(out.eType), 0, s_nBoardTypeCount - 1));
+    out.eDict = static_cast<MarkerDict>(std::clamp(static_cast<int>(out.eDict), 0, static_cast<int>(MarkerDict::ArucoMip36h12)));
+    out.nFirstId = std::clamp(out.nFirstId, 0, CalibPatterns::dictSize(out.eDict) - 1);
+    out.dMarkerRatio = std::clamp(out.dMarkerRatio, 0.3, 0.95);
+    out.dLineRatio = std::clamp(out.dLineRatio, 0.01, 0.3);
+    out.nLabelRepeat = std::clamp(out.nLabelRepeat, 0, 200);
+    int nMin = 2;  // 最少行列
+    switch (out.eType) {
+    case BoardType::Charuco: nMin = 3; break;
+    case BoardType::HalconHex:
+    case BoardType::CognexDotGrid:
+    case BoardType::RadonChessboard: nMin = 5; break;
+    case BoardType::CognexL: nMin = 9; break;
+    default: break;
+    }
+    out.nCols = std::max(out.nCols, nMin);
+    out.nRows = std::max(out.nRows, nMin);
     return out;  // 返回合法化参数
 }
 
 QSizeF patternSizeInPitch(const CalibBoardSpec& specIn)
 {
     const CalibBoardSpec spec = normalized(specIn);
+    if (CalibPatterns::handles(spec.eType)) {
+        return CalibPatterns::patternSize(spec);
+    }
     switch (spec.eType) {
     case BoardType::CircleAsymmetric:
         return QSizeF(2.0 * spec.nCols, spec.nRows);         // 交错排列, 每行横向占 2 个格距
@@ -58,7 +81,7 @@ QSize boardSizePx(const CalibBoardSpec& specIn)
 {
     const CalibBoardSpec spec = normalized(specIn);
     const QSizeF size = boardSizeInPitch(spec);
-    // 20261103 ZJH 各图案的格距数都是整数, 乘整数像素格距即精确像素尺寸
+    // 20261103 ZJH 多数图案的格距数是整数, 乘整数像素格距即精确像素尺寸; 其余 (六角 / 标记网格) 四舍五入, 只影响外侧留白
     return QSize(static_cast<int>(std::lround(size.width() * spec.nPitchPx)),
                  static_cast<int>(std::lround(size.height() * spec.nPitchPx)));
 }
@@ -76,7 +99,7 @@ CalibBoardSpec fitToScreen(const CalibBoardSpec& specIn, const QSize& sizeScreen
     spec.nPitchPx = std::clamp(static_cast<int>(std::floor(dMax)), 4, 2000);
     // 20261109 ZJH 不补行列时只再调 DM 码间距
     if (!bGrowGrid) {
-        if (spec.eType == BoardType::DmChessboard) {
+        if (isDmBoard(spec.eType)) {
             spec.nCodeSpacing = dmCodeSpacingFor(spec);  // 保证码数够
         }
         return spec;  // 只改格距 (DM 另调码间距)
@@ -103,7 +126,7 @@ CalibBoardSpec fitToScreen(const CalibBoardSpec& specIn, const QSize& sizeScreen
         spec = specTry;
     }
     // 20261109 ZJH DM 码棋盘格: 行列定好后按码数调间距 (现场 14×7 + 间距 10 只有 1 个码, 视觉解不出姿态)
-    if (spec.eType == BoardType::DmChessboard) {
+    if (isDmBoard(spec.eType)) {
         spec.nCodeSpacing = dmCodeSpacingFor(spec);
     }
     return spec;  // 返回铺满后的参数
@@ -114,6 +137,13 @@ std::vector<QPointF> featurePointsInPitch(const CalibBoardSpec& specIn)
     const CalibBoardSpec spec = normalized(specIn);
     const double m = spec.nMarginPitch;  // 边距偏移
     std::vector<QPointF> vecPts;
+    if (CalibPatterns::handles(spec.eType)) {
+        vecPts = CalibPatterns::featurePoints(spec);
+        for (QPointF& pt : vecPts) {
+            pt += QPointF(m, m);  // 图案区 → 整板坐标
+        }
+        return vecPts;
+    }
     switch (spec.eType) {
     case BoardType::Chessboard:
     case BoardType::DmChessboard:
@@ -162,6 +192,27 @@ void paint(QPainter& painter, const CalibBoardSpec& specIn, double u, bool bAnti
     painter.setPen(Qt::NoPen);
     painter.setRenderHint(QPainter::Antialiasing, false);  // 矩形一律不抗锯齿 (整数像素边界)
     painter.fillRect(QRectF(0, 0, sizeBoard.width() * u, sizeBoard.height() * u), colorBg);
+
+    // 20261230 印字与新板型: 格距坐标的路径整体缩放; 抗锯齿下整数像素边界仍是纯黑白, 非整数边界按面积取灰度 (亚像素不偏)
+    const auto fillLayer = [&](const QPainterPath& path, bool bForeground) {
+        QTransform tf;
+        tf.scale(u, u);
+        tf.translate(m, m);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        painter.fillPath(tf.map(path), bForeground ? colorFg : colorBg);
+        painter.setRenderHint(QPainter::Antialiasing, false);
+    };
+    const QPainterPath pathLabel = CalibPatterns::labelPath(spec);
+    if (!pathLabel.isEmpty()) {
+        fillLayer(pathLabel, true);
+    }
+    if (CalibPatterns::handles(spec.eType)) {
+        for (const CalibPatterns::Layer& layer : CalibPatterns::layers(spec)) {
+            fillLayer(layer.path, layer.bForeground);
+        }
+        painter.restore();
+        return;
+    }
 
     // 20261103 ZJH 棋盘格: 左上角方格为黑, (i+j) 为偶数的格子填色
     if (spec.eType == BoardType::Chessboard || spec.eType == BoardType::DmChessboard) {
@@ -214,9 +265,9 @@ void paint(QPainter& painter, const CalibBoardSpec& specIn, double u, bool bAnti
         painter.fillRect(QRectF(dX0 + dW - t, dY0, t, dH), colorFg);        // 右
         painter.setRenderHint(QPainter::Antialiasing, bAntialiasCircles);
         painter.setBrush(colorFg);
-        // 20261103 ZJH 定向三角: 直角在左上框内角, 两直角边长 0.45 格距 (不触及第一个圆)
-        painter.drawPolygon(QPolygonF({ QPointF(dX0 + t, dY0 + t), QPointF(dX0 + t + 0.45 * u, dY0 + t),
-                                        QPointF(dX0 + t, dY0 + t + 0.45 * u) }));
+        // 20261103 ZJH 定向三角: 直角在左上框内角
+        const double a = s_dHalconTriangle * u;
+        painter.drawPolygon(QPolygonF({ QPointF(dX0 + t, dY0 + t), QPointF(dX0 + t + a, dY0 + t), QPointF(dX0 + t, dY0 + t + a) }));
     }
 
     // 20261103 ZJH 圆点: 圆心 = 特征点, 半径 = 直径比 × 格距 / 2
@@ -255,6 +306,10 @@ bool exportPdf(const CalibBoardSpec& specIn, double dPitchMm, const QString& str
 {
     CalibBoardSpec spec = normalized(specIn);
     spec.dCodePitchMm = dPitchMm;  // PDF 的码内格距 = 打印格距
+    // 20261230 PDF 是矢量, 码模块不受屏幕整像素限制: 换成能整除的格距, 模块 = 2 格 / (符号边长 + 2), 与实物一致
+    if (spec.eType == BoardType::CognexDm) {
+        spec.nPitchPx = (dmLayout(spec).nSymbolSize + 2) * 50;
+    }
     // 20261103 ZJH 格距必须为正
     if (dPitchMm <= 0.0) {
         strErr = QStringLiteral("格距必须大于 0");
@@ -283,12 +338,14 @@ std::vector<QPoint> dmCodeCorners(const CalibBoardSpec& specIn)
     const CalibBoardSpec spec = normalized(specIn);
     const int s = spec.nCodeSpacing;  // 码间距 (格)
     const int h = s / 2;              // 错排偏移
+    const QPoint ptO = dmOrigin(spec);  // 码坐标原点
     std::vector<QPoint> vecPts;
     // 20261103 ZJH 交错网格: (X%s==0 且 Y%s==0) 或 (X%s==h 且 Y%s==h); 码区 2×2 格须完全在图案内
     for (int y = 1; y < spec.nRows; ++y) {
         for (int x = 1; x < spec.nCols; ++x) {
-            const bool bMain = (x % s == 0) && (y % s == 0);  // 主网格
-            const bool bHalf = (x % s == h) && (y % s == h);  // 错排网格
+            const int nAx = std::abs(x - ptO.x()) % s, nAy = std::abs(y - ptO.y()) % s;  // h = s/2, 取绝对值不影响判断
+            const bool bMain = (nAx == 0) && (nAy == 0);  // 主网格
+            const bool bHalf = (nAx == h) && (nAy == h);  // 错排网格
             if (bMain || bHalf) {
                 vecPts.emplace_back(x, y);
             }
@@ -314,7 +371,7 @@ QString dmCodeText(const CalibBoardSpec& specIn, int nX, int nY)
     const CalibBoardSpec spec = normalized(specIn);
     // 20261103 ZJH 康耐视格式 "X,Y V1 P<格距> MM": 格距用最短十进制表示 (2 → "2", 1.3434 → "1.3434")
     const double dPitch = spec.dCodePitchMm > 0.0 ? spec.dCodePitchMm : 0.0;
-    return QStringLiteral("%1,%2 V1 P%3 MM").arg(nX).arg(nY).arg(QString::number(dPitch, 'g', 6));
+    return QStringLiteral("%1,%2 V1 P%3 MM").arg(nX - dmOrigin(spec).x()).arg(nY - dmOrigin(spec).y()).arg(QString::number(dPitch, 'g', 6));
 }
 
 DmLayout dmLayout(const CalibBoardSpec& specIn)
@@ -325,7 +382,13 @@ DmLayout dmLayout(const CalibBoardSpec& specIn)
     layout.nSymbolSize = 10;
     for (const QPoint& pt : dmCodeCorners(spec)) {
         std::vector<int> vecCw;
-        DataMatrix::encodeAscii(dmCodeText(spec, pt.x(), pt.y()).toStdString(), vecCw);
+        const std::string strText = dmCodeText(spec, pt.x(), pt.y()).toStdString();
+        if (spec.eType == BoardType::CognexDm) {
+            bool bOpenC40 = false;
+            DataMatrix::encodeCompact(strText, vecCw, bOpenC40);
+        } else {
+            DataMatrix::encodeAscii(strText, vecCw);
+        }
         layout.nSymbolSize = std::max(layout.nSymbolSize, DataMatrix::symbolSizeFor(static_cast<int>(vecCw.size())));
     }
     // 20261103 ZJH 码区边长 2 格; 符号 + 两侧各 1 模块黑边 = 码区 → 模块 = 2p / (S + 2), 取整数像素
@@ -338,13 +401,49 @@ DmLayout dmLayout(const CalibBoardSpec& specIn)
     return layout;  // 返回布局
 }
 
+bool isDmBoard(BoardType eType)
+{
+    return eType == BoardType::DmChessboard || eType == BoardType::CognexDm;
+}
+
+QPoint dmOrigin(const CalibBoardSpec& spec)
+{
+    return spec.eType == BoardType::CognexDm ? QPoint(spec.nCols / 2, spec.nRows / 2) : QPoint(0, 0);
+}
+
+CalibBoardSpec cognexDmPreset(const CalibBoardSpec& base)
+{
+    CalibBoardSpec spec = base;
+    spec.eType = BoardType::CognexDm;
+    spec.nCols = 96;
+    spec.nRows = 96;
+    spec.nPitchPx = 36;      // 模块正好 4 像素, 与实物比例 (1/9 格) 一致
+    spec.nCodeSpacing = 10;
+    spec.nMarginPitch = 4;   // 整板 208 mm, A4 纸放得下
+    spec.nLabelRepeat = 16;  // 照片上文字约每 16 格重复一次
+    spec.bInvert = false;
+    spec.bImagePrintPitch = true;  // 导出图像也写 2 mm
+    return spec;
+}
+
 QString typeName(BoardType eType)
 {
     switch (eType) {
+    case BoardType::CognexDm: return QStringLiteral("康耐视 DM 码棋盘格");
+    case BoardType::CognexL: return QStringLiteral("康耐视 L 形基准棋盘格");
+    case BoardType::CognexDotGrid: return QStringLiteral("康耐视圆点阵");
+    case BoardType::HalconHex: return QStringLiteral("Halcon 六角圆点板");
+    case BoardType::Charuco: return QStringLiteral("ChArUco 板");
+    case BoardType::ArucoGrid: return QStringLiteral("ArUco-AprilTag 网格");
+    case BoardType::AprilGrid: return QStringLiteral("Kalibr AprilGrid");
+    case BoardType::RadonChessboard: return QStringLiteral("带圆点标记棋盘格");
+    case BoardType::LineGrid: return QStringLiteral("网格线");
+    case BoardType::CrossGrid: return QStringLiteral("十字阵列");
+    case BoardType::RingGrid: return QStringLiteral("圆环阵列");
     case BoardType::CircleSymmetric: return QStringLiteral("对称圆点");
     case BoardType::CircleAsymmetric: return QStringLiteral("非对称圆点");
     case BoardType::HalconCircle: return QStringLiteral("Halcon 风格圆点板");
-    case BoardType::DmChessboard: return QStringLiteral("DM 码棋盘格");
+    case BoardType::DmChessboard: return QStringLiteral("DM 码棋盘格 (左上原点)");
     case BoardType::Chessboard:
     default: return QStringLiteral("棋盘格");
     }
@@ -383,13 +482,22 @@ QString describe(const CalibBoardSpec& specIn, double dPitchMm)
                                   "物点 ((2j + i%%2)·s, i·s), s = %3 mm (同行相邻圆心距 2s)\n")
                        .arg(spec.nCols).arg(spec.nRows).arg(strPitch).replace(QStringLiteral("%%"), QStringLiteral("%"));
         break;
-    case BoardType::DmChessboard: {
+    case BoardType::DmChessboard:
+    case BoardType::CognexDm: {
+        const bool bCognex = spec.eType == BoardType::CognexDm;
+        const QPoint ptO = dmOrigin(spec);
         const DmLayout layout = dmLayout(spec);
         const std::vector<QPoint> vecCodes = dmCodeCorners(spec);
         const double dModMm = layout.dModulePx / spec.nPitchPx * dPitchMm;  // 模块物理尺寸
-        strText += QStringLiteral("方格: %1 × %2, 内角点: %3 × %4 (格坐标 X = 1..%5, Y = 1..%6, 左上为原点)\n")
+        strText += QStringLiteral("方格: %1 × %2, 内角点: %3 × %4 (格坐标 X = %5..%6, Y = %7..%8, %9为原点)\n")
                        .arg(spec.nCols).arg(spec.nRows).arg(spec.nCols - 1).arg(spec.nRows - 1)
-                       .arg(spec.nCols - 1).arg(spec.nRows - 1);
+                       .arg(1 - ptO.x()).arg(spec.nCols - 1 - ptO.x()).arg(1 - ptO.y()).arg(spec.nRows - 1 - ptO.y())
+                       .arg(bCognex ? QStringLiteral("板中心") : QStringLiteral("左上"));
+        if (bCognex) {
+            strText += QStringLiteral("VisionPro: CogCalibCheckerboardTool, 特征提取用 CheckerboardExhaustiveMultiRegion / CheckerboardEfficientMultiRegion,\n"
+                                      "           FiducialMark = DataMatrixWithGridPitch, 格距 %1 mm\n"
+                                      "码为上下镜像 (L 形实边在左、上), 表示 X 向右、Y 向下; 普通读码软件需允许镜像码\n").arg(strPitch);
+        }
         strText += QStringLiteral("DM 码: %1 个, 间距 %2 格 (相邻排错开 %3 格); 每个码占以角点为中心的 2×2 格, 黑底白码 (light_on_dark)\n")
                        .arg(vecCodes.size()).arg(spec.nCodeSpacing).arg(spec.nCodeSpacing / 2);
         strText += QStringLiteral("      Data Matrix ECC200 %1×%1 模块, 模块 %2 px = %3 mm\n")
@@ -397,7 +505,7 @@ QString describe(const CalibBoardSpec& specIn, double dPitchMm)
         if (!vecCodes.empty()) {
             strText += QStringLiteral("码内容: \"X,Y V1 P格距 MM\", 如 \"%1\" = 角点 (%2, %3), 物理坐标 (X·s, Y·s), s = %4 mm\n")
                            .arg(dmCodeText(spec, vecCodes.front().x(), vecCodes.front().y()))
-                           .arg(vecCodes.front().x()).arg(vecCodes.front().y()).arg(strPitch);
+                           .arg(vecCodes.front().x() - ptO.x()).arg(vecCodes.front().y() - ptO.y()).arg(strPitch);
         }
         strText += QStringLiteral("Halcon: create_data_code_2d_model('Data Matrix ECC 200', 'polarity', 'light_on_dark', DataCodeHandle)\n"
                                   "        find_data_code_2d(Image, SymbolXLDs, DataCodeHandle, 'stop_after_result_num', 1000,\n"
@@ -421,9 +529,96 @@ QString describe(const CalibBoardSpec& specIn, double dPitchMm)
                        .arg(spec.dCircleRatio * dPitchMm, 0, 'f', 4);
         strText += QStringLiteral("Halcon: gen_caltab(%1, %2, %3, %4, 'caltab.descr', 'caltab.ps')  (MarkDist 单位 m)\n")
                        .arg(spec.nCols).arg(spec.nRows).arg(dPitchMm / 1000.0, 0, 'g', 8).arg(spec.dCircleRatio);
-        strText += QStringLiteral("注意: 本板为近似 caltab, 圆点间距/直径与上式一致, 外框尺寸可能与官方 .descr 不同;\n"
-                                  "      需要 find_caltab 严格匹配时, 用 gen_caltab 生成的 .ps 打印官方板\n");
         break;
+    case BoardType::CognexL: {
+        const QPoint ptO = CalibPatterns::cognexOrigin(spec);
+        strText += QStringLiteral("方格: %1 × %2, 内角点: %3 × %4; 原点在第 %5 列、第 %6 行角点 (从左上 0 起数), X 向右、Y 向下\n"
+                                  "VisionPro: CogCalibCheckerboardTool, 特征提取用 CheckerboardExhaustive / CheckerboardEfficient,\n"
+                                  "           FiducialMark = StandardRectangles, 格子 %7 × %7 mm\n")
+                       .arg(spec.nCols).arg(spec.nRows).arg(spec.nCols - 1).arg(spec.nRows - 1).arg(ptO.x()).arg(ptO.y()).arg(strPitch);
+        break;
+    }
+    case BoardType::CognexDotGrid: {
+        const QPoint ptO = CalibPatterns::cognexOrigin(spec);
+        strText += QStringLiteral("圆点: %1 × %2, 直径 %3 mm; 原点在第 %4 列、第 %5 行的圆 (从 0 起数), 过原点的行列点距减半\n"
+                                  "+X 向右 (第 3 个点空缺), +Y 向下 (第 1 个点空缺)\n"
+                                  "VisionPro: CogCalibCheckerboardTool, 特征提取用 DotGrid, FiducialMark = DotGridAxes, 点距 %6 mm\n")
+                       .arg(spec.nCols).arg(spec.nRows).arg(std::min(spec.dCircleRatio, 0.4) * dPitchMm, 0, 'f', 4)
+                       .arg(ptO.x()).arg(ptO.y()).arg(strPitch);
+        break;
+    }
+    case BoardType::HalconHex: {
+        QStringList lstRow, lstCol;
+        for (const QPoint& pt : CalibPatterns::hexFinders(spec)) {
+            lstRow << QString::number(pt.y());
+            lstCol << QString::number(pt.x());
+        }
+        strText += QStringLiteral("圆点: %1 行 × 每行 %2 个, 六角排列, 直径 = 点距 / 2, 定位图形 %3 个\n"
+                                  "Halcon: create_caltab(%1, %2, %4, [%5], [%6], '%7', 'board.cpd', 'board.ps')  (直径单位 m)\n"
+                                  "        生成的 board.cpd 传给 set_calib_data_calib_object, 再用 find_calib_object 识别本板\n")
+                       .arg(spec.nRows).arg(spec.nCols).arg(lstRow.size()).arg(dPitchMm / 2000.0, 0, 'g', 8)
+                       .arg(lstRow.join(QStringLiteral(", ")), lstCol.join(QStringLiteral(", ")),
+                            spec.bInvert ? QStringLiteral("dark_on_light") : QStringLiteral("light_on_dark"));
+        break;
+    }
+    case BoardType::Charuco:
+        strText += QStringLiteral("方格: %1 × %2, 标记 %3 个, 字典 %4, 编号从 %5 起\n"
+                                  "OpenCV: dict = getPredefinedDictionary(%4)\n"
+                                  "        board = CharucoBoard(Size(%1, %2), %6, %7, dict%8)  (方格边长, 标记边长; mm)\n")
+                       .arg(spec.nCols).arg(spec.nRows).arg(CalibPatterns::markersNeeded(spec))
+                       .arg(CalibPatterns::dictName(spec.eDict)).arg(spec.nFirstId).arg(strPitch)
+                       .arg(spec.dMarkerRatio * dPitchMm, 0, 'f', 4)
+                       .arg(spec.nFirstId > 0 ? QStringLiteral(", ids = %1 起连续").arg(spec.nFirstId) : QString());
+        if (spec.bCharucoLegacy) {
+            strText += QStringLiteral("        board.setLegacyPattern(true)  (OpenCV 4.6 之前的排布)\n");
+        }
+        break;
+    case BoardType::ArucoGrid:
+        strText += QStringLiteral("标记: %1 × %2, 字典 %3, 编号从 %4 起 (左上角起, 行优先)\n"
+                                  "OpenCV: GridBoard(Size(%1, %2), %5, %6, getPredefinedDictionary(%3)%7)  (标记边长, 间隙; mm)\n")
+                       .arg(spec.nCols).arg(spec.nRows).arg(CalibPatterns::dictName(spec.eDict)).arg(spec.nFirstId)
+                       .arg(spec.dMarkerRatio * dPitchMm, 0, 'f', 4).arg((1.0 - spec.dMarkerRatio) * dPitchMm, 0, 'f', 4)
+                       .arg(spec.nFirstId > 0 ? QStringLiteral(", ids = %1 起连续").arg(spec.nFirstId) : QString());
+        break;
+    case BoardType::AprilGrid:
+        strText += QStringLiteral("标记: %1 × %2, tag36h11, 编号 0 在左下角, 向右、向上递增, 黑边 2 模块\n"
+                                  "Kalibr aprilgrid.yaml:\n  target_type: 'aprilgrid'\n  tagCols: %1\n  tagRows: %2\n"
+                                  "  tagSize: %3    # m\n  tagSpacing: %4  # 间隙 / 标记边长\n")
+                       .arg(spec.nCols).arg(spec.nRows).arg(spec.dMarkerRatio * dPitchMm / 1000.0, 0, 'g', 8)
+                       .arg((1.0 - spec.dMarkerRatio) / spec.dMarkerRatio, 0, 'g', 8);
+        break;
+    case BoardType::RadonChessboard: {
+        QStringList lstCells;
+        for (const QPoint& pt : CalibPatterns::radonMarkers(spec)) {
+            lstCells << QStringLiteral("(%1,%2)").arg(pt.x()).arg(pt.y());
+        }
+        strText += QStringLiteral("方格: %1 × %2, 内角点: %3 × %4, 圆点标记在 %5 格 (列,行, 从 0 起)\n"
+                                  "OpenCV: findChessboardCornersSB(img, Size(%3, %4), corners, CALIB_CB_MARKER, meta); 局部入画时加 CALIB_CB_LARGER\n"
+                                  "        带 CALIB_CB_MARKER 时返回的角点从左下角起, 先向右再向上排列 (由圆点标记定向)\n"
+                                  "        squareSize = %6 mm\n")
+                       .arg(spec.nCols).arg(spec.nRows).arg(spec.nCols - 1).arg(spec.nRows - 1)
+                       .arg(lstCells.join(QStringLiteral(" "))).arg(strPitch);
+        break;
+    }
+    case BoardType::LineGrid:
+        strText += QStringLiteral("格子: %1 × %2, 线交点: %3 × %4, 线宽 %5 mm\n特征点为线中心交点, 间距 %6 mm\n")
+                       .arg(spec.nCols).arg(spec.nRows).arg(spec.nCols + 1).arg(spec.nRows + 1)
+                       .arg(spec.dLineRatio * dPitchMm, 0, 'f', 4).arg(strPitch);
+        break;
+    case BoardType::CrossGrid:
+        strText += QStringLiteral("十字: %1 × %2, 线宽 %3 mm, 全长 %4 mm\n特征点为十字中心, 间距 %5 mm\n")
+                       .arg(spec.nCols).arg(spec.nRows).arg(spec.dLineRatio * dPitchMm, 0, 'f', 4).arg(0.6 * dPitchMm, 0, 'f', 4).arg(strPitch);
+        break;
+    case BoardType::RingGrid:
+        strText += QStringLiteral("圆环: %1 × %2, 外径 %3 mm, 内径 %4 mm\n特征点为环心, 间距 %5 mm\n")
+                       .arg(spec.nCols).arg(spec.nRows).arg(spec.dCircleRatio * dPitchMm, 0, 'f', 4)
+                       .arg(spec.dCircleRatio * dPitchMm / 2, 0, 'f', 4).arg(strPitch);
+        break;
+    }
+    // 20261230 字典编号不够时, 多出的位置是空的
+    if (CalibPatterns::markersNeeded(spec) > CalibPatterns::markersAvailable(spec)) {
+        strText += QStringLiteral("警告: 需要 %1 个标记, 字典只剩 %2 个编号可用, 多出的位置没有标记; 请减少行列数、起始编号或换字典\n")
+                       .arg(CalibPatterns::markersNeeded(spec)).arg(CalibPatterns::markersAvailable(spec));
     }
     return strText;  // 返回说明文本
 }

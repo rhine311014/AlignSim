@@ -2,10 +2,16 @@
 #include <QtTest>
 
 #include "sim/CalibBoard.h"
+#include "sim/CalibPatterns.h"
 #include "sim/DataMatrix.h"
 
+#include <QDir>
 #include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QTemporaryDir>
+#include <algorithm>
 #include <cmath>
 
 namespace {
@@ -259,6 +265,177 @@ private slots:
         QVERIFY(!strDesc.contains(QStringLiteral("警告")));
         spec.nCols = 4;  // 放不下码 → 警告
         QVERIFY(CalibBoard::describe(spec, 2.0).contains(QStringLiteral("警告")));
+    }
+
+    // 20261230 康耐视 DM 板: 与实物照片逐项一致 (中心原点、相位、镜像码、模块数)
+    void cognexDm()
+    {
+        CalibBoardSpec spec = CalibBoard::cognexDmPreset(CalibBoardSpec());
+        spec.dCodePitchMm = 2.0;
+        QCOMPARE(CalibBoard::dmOrigin(spec), QPoint(48, 48));
+        const std::vector<QPoint> vecCodes = CalibBoard::dmCodeCorners(spec);
+        // 照片中可见的 4 个码位 (-20,40)(-10,40)(-15,45)(-5,45) 都有码; 错开位置没有
+        for (const QPoint& pt : { QPoint(-20, 40), QPoint(-10, 40), QPoint(-15, 45), QPoint(-5, 45), QPoint(0, 0) }) {
+            QVERIFY(std::find(vecCodes.begin(), vecCodes.end(), pt + QPoint(48, 48)) != vecCodes.end());
+        }
+        QVERIFY(std::find(vecCodes.begin(), vecCodes.end(), QPoint(48 - 15, 48 + 40)) == vecCodes.end());
+        QCOMPARE(CalibBoard::dmCodeText(spec, 48 - 15, 48 + 45), QStringLiteral("-15,45 V1 P2 MM"));
+        const CalibBoard::DmLayout layout = CalibBoard::dmLayout(spec);
+        QCOMPARE(layout.nSymbolSize, 16);  // 负坐标也放得进 16×16
+        QCOMPARE(layout.dModulePx, 4.0);
+        QCOMPARE(layout.dOffsetPx, 4.0);
+
+        const QImage img = CalibBoard::render(spec);
+        QCOMPARE(img.size(), QSize(104 * 36, 104 * 36));
+        for (int y = 0; y < img.height(); ++y) {  // 整数像素边界: 只有纯黑白
+            const uchar* p = img.constScanLine(y);
+            QVERIFY(std::all_of(p, p + img.width(), [](uchar v) { return v == 0 || v == 255; }));
+        }
+        // 照片逐模块读出的两个码 (分别为 C40 / EDIFACT 编码), '#' = 白
+        static const struct { int X, Y; const char* arrRow[16]; } s_arrPhoto[] = {
+            { -15, 45, { "################", "#.#.##.##.....#.", "#......#..#..#.#", "#.#..##..#....#.",
+            "#####.###..#...#", "#..###...#.##.#.", "#.###.#..#..####", "##..#...###.....",
+            "###...##.###.###", "#....#.###.###..", "#..######.##...#", "##..##.#####.##.",
+            "#..##..####.##.#", "#.#.######.#..#.", "##.#.##.#..#.###", "#.#.#.#.#.#.#.#." } },
+            { -5, 45, { "################", "#.#...##...##.#.", "#...#.#.##.###.#", "####.###.#.#..#.",
+            "##..##.##.######", "#..###...###.#..", "#.....###.######", "#.##...#####.##.",
+            "##.#.##.##.##..#", "#.#.#..##.#####.", "#.....###.#.####", "#...##...#.##.#.",
+            "####.#..######.#", "###.###....##.#.", "##..####..#....#", "#.#.#.#.#.#.#.#." } },
+        };
+        for (const auto& photo : s_arrPhoto) {
+            const int nX0 = (4 + 48 + photo.X - 1) * 36 + 4, nY0 = (4 + 48 + photo.Y - 1) * 36 + 4;
+            int nDiff = 0;
+            for (int r = 0; r < 16; ++r) {
+                for (int c = 0; c < 16; ++c) {
+                    nDiff += (qGray(img.pixel(nX0 + c * 4 + 2, nY0 + r * 4 + 2)) > 128) != (photo.arrRow[r][c] == '#') ? 1 : 0;
+                }
+            }
+            QCOMPARE(nDiff, 0);
+        }
+        // 相位: 码区左上斜邻格为黑, 码区正上方右格为白 (照片); 图案最下一行到 Y = 48
+        const auto cell = [&img](int X, int Y) { return qGray(img.pixel((4 + 48 + X) * 36 + 18, (4 + 48 + Y) * 36 + 18)); };
+        QCOMPARE(cell(-16, 43), 0);
+        QCOMPARE(cell(-15, 43), 255);
+        QCOMPARE(cell(-16, 47), 0);
+        QCOMPARE(cell(-16, 48), 255);
+    }
+
+    // 20261230 新板型: 尺寸、特征点数、印字、说明
+    void vendorBoards()
+    {
+        for (int i = static_cast<int>(BoardType::CognexDm); i < s_nBoardTypeCount; ++i) {
+            CalibBoardSpec spec;
+            spec.eType = static_cast<BoardType>(i);
+            spec.nCols = 20;
+            spec.nRows = 16;
+            const QImage img = CalibBoard::render(spec, 0.25);
+            QCOMPARE(img.size(), CalibBoard::boardSizePx(spec));
+            QCOMPARE(qGray(img.pixel(3, 3)), 255);  // 留白
+            const QRectF rcBoard(QPointF(0, 0), CalibBoard::boardSizeInPitch(spec));
+            const std::vector<QPointF> vecPts = CalibBoard::featurePointsInPitch(spec);
+            QVERIFY(!vecPts.empty());
+            for (const QPointF& pt : vecPts) {
+                QVERIFY(rcBoard.contains(pt));
+            }
+            QVERIFY(CalibBoard::describe(spec, 2.0).startsWith(QStringLiteral("图案: ") + CalibBoard::typeName(spec.eType)));
+            QVERIFY(!CalibBoard::describe(spec, 2.0).contains(QStringLiteral("%")));  // 占位符都填上了
+            // 印字只动留白
+            CalibBoardSpec specText = spec;
+            specText.strLabel = QStringLiteral("TEST-2.0");
+            const QImage imgText = CalibBoard::render(specText, 0.25);
+            const int nBottom = static_cast<int>(std::floor((rcBoard.height() - 1) * 40));
+            QCOMPARE(imgText.copy(0, 0, img.width(), nBottom), img.copy(0, 0, img.width(), nBottom));
+            QVERIFY(imgText != img);
+        }
+        // 点距 = 格距 / 像素 时码内写整 2 mm, 不出现浮点尾数
+        const CalibBoardSpec preset = CalibBoard::cognexDmPreset(CalibBoardSpec());
+        CalibBoardSpec presetMm = preset;
+        presetMm.dCodePitchMm = 2.0;
+        QVERIFY(CalibBoard::render(preset, 2.0 / preset.nPitchPx).copy(0, 0, 1000, 1000) == CalibBoard::render(presetMm).copy(0, 0, 1000, 1000));
+        // 导出 BMP 与用户样图同格式: 8 位灰度
+        QTemporaryDir dir;
+        const QString strBmp = dir.path() + QStringLiteral("/b.bmp");
+        QVERIFY(CalibBoard::render(preset).save(strBmp, "BMP"));
+        QCOMPARE(QImage(strBmp).depth(), 8);
+        // 字典编号不够 → 警告 (16h5 只有 30 个)
+        CalibBoardSpec spec;
+        spec.eType = BoardType::ArucoGrid;
+        spec.eDict = MarkerDict::April16h5;
+        spec.nCols = 6;
+        spec.nRows = 6;
+        QVERIFY(CalibBoard::describe(spec, 2.0).contains(QStringLiteral("警告")));
+    }
+
+    // 20261230 设了 ALIGNSIM_BOARD_DUMP 目录时导出全部板型 (PNG / PDF / 理论坐标), 供 tests/verify_boards.py 用第三方软件识别
+    void dumpForExternalCheck()
+    {
+        const QString strDir = qEnvironmentVariable("ALIGNSIM_BOARD_DUMP");
+        if (strDir.isEmpty()) {
+            QSKIP("ALIGNSIM_BOARD_DUMP not set");
+        }
+        QVERIFY(QDir().mkpath(strDir));
+        struct Item { QString strName; CalibBoardSpec spec; };
+        std::vector<Item> vecItems;
+        const auto add = [&vecItems](const char* szName, BoardType eType, int nCols, int nRows, int nPx, auto fnTune) {
+            CalibBoardSpec spec;
+            spec.eType = eType;
+            spec.nCols = nCols;
+            spec.nRows = nRows;
+            spec.nPitchPx = nPx;
+            spec.nMarginPitch = 2;
+            fnTune(spec);
+            vecItems.push_back({ QString::fromLatin1(szName), CalibBoard::normalized(spec) });
+        };
+        const auto none = [](CalibBoardSpec&) {};
+        vecItems.push_back({ QStringLiteral("cognexdm_96x96"), CalibBoard::cognexDmPreset(CalibBoardSpec()) });
+        vecItems.back().spec.strLabel = QStringLiteral("CB192-P2.0");
+        add("cognexdm_30x20", BoardType::CognexDm, 30, 20, 54, none);
+        add("cognexl_20x16", BoardType::CognexL, 20, 16, 40, none);
+        add("cognexdot_15x13", BoardType::CognexDotGrid, 15, 13, 60, [](CalibBoardSpec& s) { s.dCircleRatio = 0.3; });
+        add("caltab_7x7", BoardType::HalconCircle, 7, 7, 80, none);
+        add("caltab_9x6", BoardType::HalconCircle, 9, 6, 80, [](CalibBoardSpec& s) { s.dCircleRatio = 0.4; });
+        add("hex_31x27", BoardType::HalconHex, 31, 27, 48, none);
+        add("hex_17x15", BoardType::HalconHex, 17, 15, 60, none);
+        add("hex_20x16", BoardType::HalconHex, 20, 16, 60, none);
+        add("hex_12x9", BoardType::HalconHex, 12, 9, 60, none);
+        add("hex_inv_31x27", BoardType::HalconHex, 31, 27, 48, [](CalibBoardSpec& s) { s.bInvert = true; });
+        add("charuco_7x5", BoardType::Charuco, 7, 5, 80, none);
+        add("charuco_8x6", BoardType::Charuco, 8, 6, 80, [](CalibBoardSpec& s) { s.eDict = MarkerDict::Aruco5x5; s.nFirstId = 5; });
+        add("charuco_legacy_8x6", BoardType::Charuco, 8, 6, 80, [](CalibBoardSpec& s) { s.bCharucoLegacy = true; });
+        for (int d = 0; d <= static_cast<int>(MarkerDict::ArucoMip36h12); ++d) {
+            add(qPrintable(QStringLiteral("aruco_%1").arg(d)), BoardType::ArucoGrid, 6, 5, 80,
+                [d](CalibBoardSpec& s) { s.eDict = static_cast<MarkerDict>(d); });
+        }
+        add("aprilgrid_6x6", BoardType::AprilGrid, 6, 6, 100, [](CalibBoardSpec& s) { s.dMarkerRatio = 1.0 / 1.3; });
+        add("radon_15x10", BoardType::RadonChessboard, 15, 10, 60, none);
+        add("radon_10x7", BoardType::RadonChessboard, 10, 7, 60, none);
+        add("line_12x9", BoardType::LineGrid, 12, 9, 60, none);
+        add("cross_12x9", BoardType::CrossGrid, 12, 9, 60, none);
+        add("ring_12x9", BoardType::RingGrid, 12, 9, 60, [](CalibBoardSpec& s) { s.dCircleRatio = 0.6; });
+        QJsonArray arr;
+        for (Item& it : vecItems) {
+            CalibBoardSpec& s = it.spec;
+            QVERIFY(CalibBoard::render(s, 2.0 / s.nPitchPx).save(strDir + QLatin1Char('/') + it.strName + QStringLiteral(".png")));
+            QString strErr;
+            QVERIFY2(CalibBoard::exportPdf(s, 2.0, strDir + QLatin1Char('/') + it.strName + QStringLiteral(".pdf"), strErr), qPrintable(strErr));
+            QJsonArray pts;
+            for (const QPointF& pt : CalibBoard::featurePointsInPitch(s)) {
+                pts.append(QJsonArray{ pt.x(), pt.y() });
+            }
+            QJsonArray finders;
+            for (const QPoint& pt : CalibPatterns::hexFinders(s)) {
+                finders.append(QJsonArray{ pt.x(), pt.y() });
+            }
+            const QPoint ptL = CalibPatterns::cognexOrigin(s);
+            arr.append(QJsonObject{ { "name", it.strName }, { "type", static_cast<int>(s.eType) }, { "cols", s.nCols }, { "rows", s.nRows },
+                                    { "px", s.nPitchPx }, { "margin", s.nMarginPitch }, { "dict", CalibPatterns::dictName(s.eDict) },
+                                    { "firstId", s.nFirstId }, { "markerRatio", s.dMarkerRatio }, { "circleRatio", s.dCircleRatio },
+                                    { "legacy", s.bCharucoLegacy }, { "invert", s.bInvert }, { "features", pts }, { "finders", finders },
+                                    { "origin", QJsonArray{ ptL.x(), ptL.y() } }, { "codes", static_cast<int>(CalibBoard::isDmBoard(s.eType) ? CalibBoard::dmCodeCorners(s).size() : 0) } });
+        }
+        QFile file(strDir + QStringLiteral("/boards.json"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(QJsonDocument(arr).toJson(QJsonDocument::Compact));
     }
 };
 

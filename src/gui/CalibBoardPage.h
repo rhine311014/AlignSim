@@ -14,7 +14,9 @@
 class QCheckBox;
 class QComboBox;
 class QDoubleSpinBox;
+class QFormLayout;
 class QLabel;
+class QLineEdit;
 class QPlainTextEdit;
 class QScreen;
 class QSpinBox;
@@ -68,7 +70,8 @@ private slots:
     void onApplyTargetMm();      // 按目标 mm 换算格距像素
     void onFitScreen();          // 按目标屏物理分辨率取能放下整板的最大整数格距
     void onShowFullScreen();     // 在选中显示器全屏 1:1 显示
-    void onExportPng();          // 导出精确像素 PNG
+    void onApplyCognexPreset();  // 20261230 填入原厂样板参数 (96×96, 2 mm)
+    void onExportPng();          // 导出精确像素图像 (PNG / BMP)
     void onExportBatchPoses();   // 20261106 ZJH 一键批量导出 15 个标准 3D 姿态 PNG 标定图集
     void onExportPdf();          // 导出物理尺寸 PDF
     void onExportTxt();          // 导出参数说明
@@ -77,6 +80,7 @@ private:
     QScreen* selectedScreen() const;      // 当前选中的显示器
     double systemPixelPitchMm() const;    // 系统报告的点距 (25.4 / 物理DPI)
     double effectivePixelPitchMm() const; // 实际使用的点距 (用户覆盖优先)
+    double exportPixelPitchMm() const;    // 20261230 导出图像的点距 (勾选「图像按打印格距」时 = 打印格距 / 格距像素)
     void refreshScreens();                // 刷新显示器列表
     void stepPose(int nDelta);            // 20261108 ZJH 姿态预设循环前进/后退 nDelta 张 (按钮、轮播、全屏方向键共用)
     void followScreen(QScreen* pScreen);  // 20261109 ZJH 全屏窗口换屏: 目标显示器跟随并按新屏重新铺满
@@ -92,6 +96,17 @@ private:
     QDoubleSpinBox* m_pSpinRatio = nullptr;
     QSpinBox* m_pSpinCodeSpacing = nullptr;       // DM 码间距 (格)
     QSpinBox* m_pSpinMargin = nullptr;
+    // 20261230 新板型参数; 只显示当前图案用得到的行
+    QFormLayout* m_pDetailForm = nullptr;
+    QWidget* m_pPresetRow = nullptr;              // 康耐视 DM 样板参数按钮
+    QComboBox* m_pComboDict = nullptr;            // 标记字典
+    QSpinBox* m_pSpinFirstId = nullptr;           // 起始编号
+    QDoubleSpinBox* m_pSpinMarkerRatio = nullptr; // 标记边长 / 格距
+    QDoubleSpinBox* m_pSpinLineRatio = nullptr;   // 线宽 / 格距
+    QCheckBox* m_pChkLegacy = nullptr;            // ChArUco 旧版排布
+    QCheckBox* m_pChkImagePrint = nullptr;        // 导出图像按打印格距
+    QLineEdit* m_pEditLabel = nullptr;            // 板边文字
+    QSpinBox* m_pSpinLabelRepeat = nullptr;       // 文字重复间隔 (格)
     QCheckBox* m_pChkInvert = nullptr;
     QCheckBox* m_pChkFitGrow = nullptr;           // 20261109 ZJH 铺满时自动补行列 (两个方向都尽量占满屏)
     QDoubleSpinBox* m_pSpinPitchDeg = nullptr;    // 20261106 ZJH 3D 俯仰角 Pitch (°)

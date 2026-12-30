@@ -1,6 +1,7 @@
 // 20261103 ZJH DataMatrix ECC200 编码器实现 (ISO/IEC 16022 附录 E 纠错 / 附录 F 码字排布)
 #include "sim/DataMatrix.h"
 
+#include <algorithm>
 #include <array>
 
 namespace {
@@ -207,6 +208,83 @@ bool encodeAscii(const std::string& strText, std::vector<int>& vecCodewords)
     return true;  // 返回编码成功
 }
 
+bool encodeCompact(const std::string& strText, std::vector<int>& vecCodewords, bool& bOpenC40)
+{
+    bOpenC40 = false;
+    if (!encodeAscii(strText, vecCodewords)) {
+        return false;  // 含非 ASCII 字符
+    }
+    const size_t nSplit = strText.find(' ');
+    if (nSplit == std::string::npos) {
+        return true;  // 没有后缀可压缩, 用 ASCII
+    }
+    // 20261230 C40 值: 空格 3, 数字 4~13, 大写 14~39; 其余可打印标点走 Shift 2 (前导值 1)
+    std::vector<int> vecValues;
+    size_t nValues = 0;       // 能整组编码的值个数 (3 的倍数)
+    size_t nChars = nSplit;   // 对应消耗到的字符位置
+    for (size_t i = nSplit; i < strText.size(); ++i) {
+        const int ch = static_cast<unsigned char>(strText[i]);
+        if (ch == ' ') {
+            vecValues.push_back(3);
+        } else if (ch >= '0' && ch <= '9') {
+            vecValues.push_back(ch - '0' + 4);
+        } else if (ch >= 'A' && ch <= 'Z') {
+            vecValues.push_back(ch - 'A' + 14);
+        } else if (ch >= 33 && ch <= 47) {
+            vecValues.insert(vecValues.end(), { 1, ch - 33 });
+        } else if (ch >= 58 && ch <= 64) {
+            vecValues.insert(vecValues.end(), { 1, ch - 58 + 15 });
+        } else {
+            break;  // 其余字符 (小写等) 留给 ASCII
+        }
+        // 20261230 字符边界正好落在三元组边界时, 才能在此处退出 C40
+        if (vecValues.size() % 3 == 0) {
+            nValues = vecValues.size();
+            nChars = i + 1;
+        }
+    }
+    std::vector<int> vecOut;
+    encodeAscii(strText.substr(0, nSplit), vecOut);
+    vecOut.push_back(230);  // 进入 C40
+    for (size_t i = 0; i < nValues; i += 3) {  // 每 3 个值 → 2 个码字
+        const int v = 1600 * vecValues[i] + 40 * vecValues[i + 1] + vecValues[i + 2] + 1;
+        vecOut.push_back(v / 256);
+        vecOut.push_back(v % 256);
+    }
+    const bool bOpen = nChars == strText.size();  // 全部字符都进了 C40
+    if (!bOpen) {
+        std::vector<int> vecTail;
+        encodeAscii(strText.substr(nChars), vecTail);
+        vecOut.push_back(254);  // 退出 C40, 余下字符用 ASCII
+        vecOut.insert(vecOut.end(), vecTail.begin(), vecTail.end());
+    }
+    if (nValues > 0 && vecOut.size() < vecCodewords.size()) {
+        vecCodewords.swap(vecOut);
+        bOpenC40 = bOpen;
+    }
+    return true;  // 返回编码成功
+}
+
+bool encodeEdifact(const std::string& strText, std::vector<int>& vecCodewords)
+{
+    vecCodewords.assign(1, 240);  // 进入 EDIFACT
+    const size_t nFull = strText.size() / 4 * 4;  // 整组字符数
+    if (strText.size() - nFull > 2 || !std::all_of(strText.begin(), strText.end(), [](char ch) { return ch >= 32 && ch <= 94; })) {
+        return false;
+    }
+    for (size_t i = 0; i < nFull; i += 4) {  // 4 个 6 位值拼成 24 位
+        int v = 0;
+        for (size_t k = 0; k < 4; ++k) {
+            v = (v << 6) | (strText[i + k] & 0x3F);
+        }
+        vecCodewords.insert(vecCodewords.end(), { v >> 16, (v >> 8) & 0xFF, v & 0xFF });
+    }
+    std::vector<int> vecTail;
+    encodeAscii(strText.substr(nFull), vecTail);
+    vecCodewords.insert(vecCodewords.end(), vecTail.begin(), vecTail.end());
+    return true;  // 返回编码成功
+}
+
 std::vector<int> reedSolomon(const std::vector<int>& vecData, int nEcc)
 {
     const GaloisField& field = gf();
@@ -242,11 +320,12 @@ int symbolSizeFor(int nDataCodewords)
     return 0;  // 超出本编码器支持的最大容量
 }
 
-bool encode(const std::string& strText, DmSymbol& symbol, std::string& strErr, int nMinSize)
+bool encode(const std::string& strText, DmSymbol& symbol, std::string& strErr, int nMinSize, bool bCompact)
 {
     std::vector<int> vecCw;
     // 20261103 ZJH 第 1 步: 文本 → 数据码字
-    if (!encodeAscii(strText, vecCw)) {
+    bool bOpenC40 = false;  // 数据结尾仍在 C40 模式
+    if (!(bCompact ? encodeCompact(strText, vecCw, bOpenC40) : encodeAscii(strText, vecCw))) {
         strErr = "unsupported character (only ASCII 0-127)";
         return false;
     }
@@ -261,6 +340,14 @@ bool encode(const std::string& strText, DmSymbol& symbol, std::string& strErr, i
     if (!pInfo) {
         strErr = "text too long for 26x26 symbol";
         return false;
+    }
+    std::vector<int> vecEdifact;
+    if (bCompact && encodeEdifact(strText, vecEdifact) && static_cast<int>(vecEdifact.size()) == pInfo->nData) {
+        vecCw.swap(vecEdifact);  // 20261230 正好填满, 与实物一致
+        bOpenC40 = false;
+    }
+    if (bOpenC40 && static_cast<int>(vecCw.size()) < pInfo->nData) {
+        vecCw.push_back(254);  // 20261230 有空位时先退出 C40 再填充
     }
     // 20261103 ZJH 第 3 步: 填充 —— 首个填充码字 129, 其后按 253 状态伪随机化
     if (static_cast<int>(vecCw.size()) < pInfo->nData) {

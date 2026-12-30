@@ -1,5 +1,13 @@
 # 开发记录
 
+## [2026-12-30]
+
+### 12:55 - 标定板扩展到 16 种 (康耐视 / Halcon / OpenCV / Kalibr)
+- **修改文件**: `src/sim/CalibPatterns.h/.cpp` (新增), `src/sim/MarkerDictData.h` (新增), `src/sim/CalibBoard.h/.cpp`, `src/sim/DataMatrix.h/.cpp`, `src/gui/CalibBoardPage.h/.cpp`, `src/core/AppConfig.cpp`, `CMakeLists.txt`, `tests/test_board.cpp`, `tests/test_datamatrix.cpp`, `tests/verify_boards.py` (新增), `联调说明.md`
+- **修改类型**: 新增 / 修改
+- **修改内容**: 用户给出康耐视 DataMatrix 标定板照片, 并要求覆盖市面上的标定板。新增 11 种图案 (清单见联调说明 8.4); DM 编码器加 ASCII+C40 与 EDIFACT, 照片中 3 个完整的码与生成结果逐模块一致; Halcon 风格圆点板的外框 / 三角改为 gen_caltab 的实际尺寸 (原来是近似值); 图像可导出 BMP, 可按打印格距写 DPI 和码内格距; 板边可印文字。验证: ctest 8/8; verify_boards.py 对 29 块板各测原图 / 透视+模糊+噪声 / PDF 共 87 项全部通过 (Halcon 26.11, OpenCV 5.1, zxing-cpp, aprilgrid)。康耐视三种板没有在 VisionPro 里试过
+- **关联功能**: 相机内参标定板
+
 ## [2026-12-12]
 
 ### 19:45 - 合入拍完放行脚本 (claude/release-on-shot)
