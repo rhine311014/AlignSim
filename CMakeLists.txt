@@ -18,7 +18,7 @@ if(MSVC)
     add_compile_definitions(_CRT_SECURE_NO_WARNINGS NOMINMAX)
 endif()
 
-find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets Network Test)
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets Network SerialPort Test)
 
 # 20261024 ZJH Lua 5.4 预编译库 (复用参考工程 ScriptRunner.dll, MIT 许可)
 add_library(lua_runtime SHARED IMPORTED)
@@ -37,6 +37,11 @@ add_library(alignsim_core STATIC
     src/comm/KeyenceLinkProtocol.h src/comm/KeyenceLinkProtocol.cpp
     src/comm/ModbusTcpProtocol.h   src/comm/ModbusTcpProtocol.cpp
     src/comm/BoardSimProtocol.h    src/comm/BoardSimProtocol.cpp
+    src/comm/CommOptions.h
+    src/comm/S7Protocol.h          src/comm/S7Protocol.cpp
+    src/comm/ModbusRtuProtocol.h   src/comm/ModbusRtuProtocol.cpp
+    src/comm/MasterLink.h          src/comm/MasterLink.cpp
+    src/comm/SerialSlave.h         src/comm/SerialSlave.cpp
     src/comm/ProtocolFactory.h     src/comm/ProtocolFactory.cpp
     src/comm/PlcServer.h           src/comm/PlcServer.cpp
     src/motion/StageKinematics.h   src/motion/StageKinematics.cpp
@@ -53,7 +58,7 @@ add_library(alignsim_core STATIC
 )
 target_include_directories(alignsim_core PUBLIC ${CMAKE_SOURCE_DIR}/src)
 # 20261103 ZJH 标定板生成用到 QImage/QPainter/QPdfWriter, 需要 Qt6::Gui
-target_link_libraries(alignsim_core PUBLIC Qt6::Core Qt6::Gui Qt6::Network)
+target_link_libraries(alignsim_core PUBLIC Qt6::Core Qt6::Gui Qt6::Network Qt6::SerialPort)
 
 # 20261024 ZJH 脚本库: Lua 引擎与函数绑定
 add_library(alignsim_script STATIC
@@ -73,6 +78,7 @@ add_executable(AlignSim WIN32
     src/gui/PickPage.h            src/gui/PickPage.cpp
     src/gui/ScriptPage.h          src/gui/ScriptPage.cpp
     src/gui/CalibBoardPage.h      src/gui/CalibBoardPage.cpp
+    src/gui/CommOptionsDialog.h   src/gui/CommOptionsDialog.cpp
     src/gui/MiniPanel.h           src/gui/MiniPanel.cpp
     src/gui/GlobalHotkeys.h       src/gui/GlobalHotkeys.cpp
 )
@@ -101,16 +107,17 @@ endif()
 
 # 20261024 ZJH 单元测试 (Qt Test, 正式回归套件)
 enable_testing()
-foreach(testName test_protocols test_kinematics test_stage test_scenes test_lua test_board test_datamatrix)
+foreach(testName test_protocols test_s7_rtu test_kinematics test_stage test_scenes test_lua test_board test_datamatrix)
     add_executable(${testName} tests/${testName}.cpp)
     target_link_libraries(${testName} PRIVATE alignsim_script Qt6::Test)
     add_test(NAME ${testName} COMMAND ${testName})
 endforeach()
 # 20261108 ZJH 小窗与全局热键测试 (界面类源码直接编入测试)
 add_executable(test_minipanel tests/test_minipanel.cpp
-    src/gui/MiniPanel.h src/gui/MiniPanel.cpp src/gui/GlobalHotkeys.h src/gui/GlobalHotkeys.cpp)
+    src/gui/MiniPanel.h src/gui/MiniPanel.cpp src/gui/GlobalHotkeys.h src/gui/GlobalHotkeys.cpp
+    src/gui/CommOptionsDialog.h src/gui/CommOptionsDialog.cpp)
 target_include_directories(test_minipanel PRIVATE ${CMAKE_SOURCE_DIR}/src)
-target_link_libraries(test_minipanel PRIVATE Qt6::Widgets Qt6::Test)
+target_link_libraries(test_minipanel PRIVATE alignsim_core Qt6::Widgets Qt6::Test)
 add_test(NAME test_minipanel COMMAND test_minipanel)
 # 20261209 ZJH 测试进程从 Qt bin 目录加载 Qt DLL (前置到 PATH, 不受系统 PATH 残留的旧版本 Qt 影响)
 get_property(s_allTests DIRECTORY PROPERTY TESTS)

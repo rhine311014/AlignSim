@@ -44,6 +44,23 @@ bool RegisterBank::writeWords(int nAddr, const std::vector<uint16_t>& vecWords)
     return true;  // 返回成功
 }
 
+bool RegisterBank::updateWords(int nAddr, int nCount, const std::function<bool(std::vector<uint16_t>&)>& fnUpdate)
+{
+    if (!isRangeValid(nAddr, nCount)) {
+        return false;  // 返回失败: 地址越界
+    }
+    {
+        QMutexLocker locker(&m_mutex);
+        std::vector<uint16_t> vecWords(m_vecWords.begin() + nAddr, m_vecWords.begin() + nAddr + nCount);
+        if (!fnUpdate(vecWords)) {
+            return true;  // 没有改动: 不写回、不发信号
+        }
+        std::copy(vecWords.begin(), vecWords.end(), m_vecWords.begin() + nAddr);
+    }
+    emit registersChanged(nAddr, nCount);  // 解锁后再发, 同 writeWords
+    return true;
+}
+
 int16_t RegisterBank::getInt16(int nAddr) const
 {
     std::vector<uint16_t> vecWords;  // 读出的 1 个字

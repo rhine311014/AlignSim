@@ -8,6 +8,28 @@
 - **修改内容**: 用户给出康耐视 DataMatrix 标定板照片, 并要求覆盖市面上的标定板。新增 11 种图案 (清单见联调说明 8.4); DM 编码器加 ASCII+C40 与 EDIFACT, 照片中 3 个完整的码与生成结果逐模块一致; Halcon 风格圆点板的外框 / 三角改为 gen_caltab 的实际尺寸 (原来是近似值); 图像可导出 BMP, 可按打印格距写 DPI 和码内格距; 板边可印文字。验证: ctest 8/8; verify_boards.py 对 29 块板各测原图 / 透视+模糊+噪声 / PDF 共 87 项全部通过 (Halcon 26.11, OpenCV 5.1, zxing-cpp, aprilgrid)。康耐视三种板没有在 VisionPro 里试过
 - **关联功能**: 相机内参标定板
 
+## [2026-12-26]
+
+### 17:10 - 新增西门子 S7 和 Modbus RTU
+- **修改文件**: `src/comm/CommOptions.h`, `src/comm/S7Protocol.h/.cpp`, `src/comm/ModbusRtuProtocol.h/.cpp`, `src/comm/MasterLink.h/.cpp`, `src/comm/SerialSlave.h/.cpp`, `src/gui/CommOptionsDialog.h/.cpp`, `tests/test_s7_rtu.cpp` (以上新增), `src/comm/ProtocolFactory.h/.cpp`, `src/comm/PlcServer.h/.cpp`, `src/core/RegisterBank.h/.cpp`, `src/core/AppConfig.h/.cpp`, `src/gui/MainWindow.h/.cpp`, `tests/test_minipanel.cpp`, `CMakeLists.txt`, `联调说明.md`
+- **修改类型**: 新增 / 修改
+- **修改内容**: 协议下拉加「西门子 S7」(枚举 7, 端口 102) 和「Modbus RTU (串口)」(枚举 8), 都能扮演 PLC 也能主动连接。S7: DBW(2n) = Dn, 双字顺序可选 (默认低字在前); RTU: 功能码处理复用 Modbus TCP。主动连接走新的 MasterLink: 一问一答、超时、重连、写入按值排队拆帧、定时读回 (发请求后本机改过的字不覆盖); 其余协议的主动连接代码没动 (一次改动超过 64 字只推前 64 字的限制仍在)。新依赖 Qt SerialPort。未与真 PLC / 真串口联调
+- **关联功能**: PLC 通信
+
+### 16:55 - 合入对位测试产品
+- **修改文件**: `DEVLOG.md` (合并冲突, 两边记录都保留)
+- **修改类型**: 合并
+- **修改内容**: 588160b (对位测试产品) 合到已含拍完放行 (PR 4) 的 main 上, 代码无冲突; Qt 6.12.1 + VS 2026 全量编译 0 警告, ctest 8/8 (补上了 12-12 那次合并后没做的重编重测)
+- **关联功能**: 对位模拟、枢视协议 v0.6
+
+## [2026-12-13]
+
+### 17:37 - 对位测试产品
+- **修改文件**: `src/sim/AlignScene.h/.cpp`, `src/gui/AlignView.cpp`, `src/gui/AlignPage.h/.cpp`, `src/gui/MainWindow.cpp`, `src/core/AppConfig.h/.cpp`, `src/script/LuaEngine.h/.cpp`, `scripts/lib/pivot.lua`, `scripts/对位_测试产品.lua`, `tests/test_scenes.cpp`, `tests/test_lua.cpp`, `联调说明.md`
+- **修改类型**: 新增
+- **修改内容**: 对位模拟页加「测试产品」（圆角矩形 + 圆孔，角点号 1 左上 2 右上 3 左下 4 右下，圆角夹到短边/4）。启用后相机 / 全局 / 离屏存图都画产品不画 Mark 对：对象实心，目标同时显示时画细框压在上面，只显示目标时画实心；全局视图标角点号。来料偏差绕对象产品中心，残差 = 中心差 + 角度差，每点差 = 4 角 + 孔。新页签「测试产品」（尺寸 / 孔 / 颜色 / 位姿 + 「测试产品预设」：单相机 160×120，产品默认 35×50、圆角 5、孔 Ø4 离底边 5），配置存 alignScene.product（颜色 #RRGGBB，旧配置不启用）。Lua 加 ShowAlignProduct / IsAlignProduct / GetAlignProductCorners，GetAlignCentroids 产品启用时返回两件中心；pivot.lua 的 Station:run 加 beforeShot / afterShot 回调（不传时行为不变）；新脚本 对位_测试产品（只显示目标拍 21 → 每次发 32 / 3 前只留对象 → N 次统计均值、3σ）。联调说明加 5b 节（枢视模板对照表）。单元测试 +7 例，0 警告，ctest 8/8
+- **关联功能**: 对位模拟、枢视对位方式测试
+
 ## [2026-12-12]
 
 ### 19:45 - 合入拍完放行脚本 (claude/release-on-shot)

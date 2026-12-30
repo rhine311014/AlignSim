@@ -12,9 +12,11 @@
 #include <atomic>
 #include <memory>
 
+class MasterLink;
 class QTcpSocket;
 class QTimer;
 class RegisterBank;
+class SerialSlave;
 
 class PlcServer : public QObject
 {
@@ -22,6 +24,9 @@ class PlcServer : public QObject
 public:
     explicit PlcServer(RegisterBank* pBank, QObject* pParent = nullptr);
     ~PlcServer() override;
+
+    // 20261226 S7 / Modbus RTU 的附加参数, 下次 start / startClient 时生效
+    void setOptions(const CommOptions& opt) { m_opt = opt; }
 
     // 20261024 ZJH 【服务端模式】按指定协议在 strIp:nPort 开始监听; 已在监听/连接时先停止
     bool start(ProtocolType eType, const QString& strIp, int nPort);
@@ -31,7 +36,7 @@ public:
     void stop();
 
     // 20261026 ZJH 是否输出逐帧收发日志; 关闭后不再做十六进制/文本转换, 高频轮询时省掉主线程开销
-    void setFrameLogEnabled(bool bEnabled) { m_bFrameLog = bEnabled; }
+    void setFrameLogEnabled(bool bEnabled);
     bool isFrameLogEnabled() const { return m_bFrameLog; }
 
     // 20261026 ZJH 客户端模式下是否作为主站主动向远端发送读写请求同步 D100~D169 握手区
@@ -43,12 +48,12 @@ public:
     bool clientSendRead(int nStartAddr, int nWordCount);
 
     bool isClientMode() const { return m_bClientMode; }
-    bool isListening() const { return m_server.isListening(); }
+    bool isListening() const;  // TCP 监听中, 或 RTU 从站串口已打开
     bool isClientRunning() const { return m_bClientMode && m_bClientRunning; }
     bool isClientConnected() const;
     bool isActive() const { return isListening() || isClientRunning(); }
     int clientCount() const { return static_cast<int>(m_hashBuffers.size()); }
-    QString targetEndpoint() const { return QStringLiteral("%1:%2").arg(m_strClientHost).arg(m_nClientPort); }
+    QString targetEndpoint() const;
     QString errorString() const { return m_server.errorString(); }
 
     // 20261126 ZJH 【客户端模式】应答切帧的两个纯函数 (不碰成员, 单元测试可直接调)
@@ -76,6 +81,10 @@ private slots:
     void onLocalRegistersChanged(int nAddr, int nCount);  // [客户端] 本机寄存器变化时主动推送远端
 
 private:
+    // 20261226 主动连接时是否走一问一答的 MasterLink
+    static bool usesMasterLink(ProtocolType eType) { return eType == ProtocolType::SiemensS7 || eType == ProtocolType::ModbusRtu; }
+    // 20261226 把读回的一段写进本机寄存器; 发请求之后本机又改过的字保留本机的值
+    void applyRemoteWords(int nAddr, const std::vector<uint16_t>& vecBefore, const std::vector<uint16_t>& vecRemote);
     // 20261024 ZJH 把报文转成日志文本: ASCII 协议显示可读文本, 二进制显示十六进制
     QString frameToText(const QByteArray& baFrame) const;
     // 20261026 ZJH 客户端主站模式: 识别并消费远端服务端返回的读/写应答帧; 返回 0 表示不是应答帧(交由被动协议处理), >0 表示消费字节数
@@ -102,5 +111,8 @@ private:
     std::unique_ptr<IPlcProtocol> m_pProtocol;      // 当前协议
     ProtocolType m_eType = ProtocolType::McBinary;  // 当前协议类型
     QHash<QTcpSocket*, QByteArray> m_hashBuffers;   // 每个连接的接收缓冲区
+    CommOptions m_opt;                              // 20261226 S7 / RTU 附加参数
+    MasterLink* m_pLink = nullptr;                  // 20261226 S7 / RTU 主动连接
+    SerialSlave* m_pSlave = nullptr;                // 20261226 RTU 从站
     bool m_bFrameLog = true;                        // 是否输出逐帧收发日志
 };

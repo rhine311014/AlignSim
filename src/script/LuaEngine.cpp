@@ -477,12 +477,26 @@ int luaGetAlignResidual(lua_State* L)
 }
 
 // 20261025 ZJH 对象 Mark 实际质心与目标 Mark 质心 (模拟"理想视觉"测到的位置)
+// 20261213 ZJH 测试产品启用时返回对象产品中心与目标产品中心
 int luaGetAlignCentroids(lua_State* L)
 {
     AlignScene* pScene = taskOf(L)->ctx.pAlignScene;
     double dOx = 0.0, dOy = 0.0, dTx = 0.0, dTy = 0.0;  // 累加和
     int nCount = 0;
     {
+        const TestProduct prod = pScene->product();
+        // 20261213 ZJH 测试产品: 直接取两件中心
+        if (prod.bEnabled) {
+            const QPointF ptObj = pScene->objectProductWorld().ptPos;
+            dOx = ptObj.x();
+            dOy = ptObj.y();
+            dTx = prod.dTargetX;
+            dTy = prod.dTargetY;
+            nCount = 1;
+        }
+    }
+    // 20261213 ZJH 测试产品已取到中心: 不再累加 Mark
+    if (nCount == 0) {
         const std::vector<MarkPair> vecMarks = pScene->marks();
         nCount = static_cast<int>(vecMarks.size());
         for (int i = 0; i < nCount; ++i) {  // 累加两组坐标
@@ -724,6 +738,42 @@ int luaShowAlignCalibMark(lua_State* L)
     disp.bShowCalibMark = bShow;
     pScene->setDisplay(disp);
     return 0;
+}
+
+// 20261213 ZJH 启用 / 关闭对位测试产品 (启用时不画 Mark 对, GetAlignResidual 返回产品残差)
+int luaShowAlignProduct(lua_State* L)
+{
+    const bool bShow = lua_toboolean(L, 1) != 0;
+    AlignScene* pScene = taskOf(L)->ctx.pAlignScene;
+    TestProduct prod = pScene->product();
+    prod.bEnabled = bShow;
+    pScene->setProduct(prod);
+    return 0;
+}
+
+// 20261213 ZJH 测试产品是否启用
+int luaIsAlignProduct(lua_State* L)
+{
+    lua_pushboolean(L, taskOf(L)->ctx.pAlignScene->product().bEnabled ? 1 : 0);
+    return 1;  // 返回 true / false
+}
+
+// 20261213 ZJH 测试产品 4 个角点世界坐标 (参数 true = 目标, 缺省 / false = 对象): x1 y1 x2 y2 x3 y3 x4 y4 (点号 1 左上 2 右上 3 左下 4 右下)
+int luaGetAlignProductCorners(lua_State* L)
+{
+    const bool bTarget = lua_toboolean(L, 1) != 0;
+    double arrXY[8] = {};  // 先算好再压栈 (Qt 容器不跨 Lua 调用)
+    {
+        const std::vector<QPointF> vecCorners = taskOf(L)->ctx.pAlignScene->productCorners(bTarget);
+        for (std::size_t i = 0; i < vecCorners.size() && i < 4; ++i) {  // 逐角拷出
+            arrXY[i * 2] = vecCorners[i].x();
+            arrXY[i * 2 + 1] = vecCorners[i].y();
+        }
+    }
+    for (double d : arrXY) {
+        lua_pushnumber(L, d);
+    }
+    return 8;  // 返回 8 个数
 }
 
 int luaCenterAlignCalibMark(lua_State* L)
@@ -998,6 +1048,8 @@ const luaL_Reg s_arrFuncs[] = {
     { "GetAlignResidual", luaGetAlignResidual }, { "RandomObjectOffset", luaRandomObjectOffset },
     { "SetObjectOffset", luaSetObjectOffset }, { "ShowAlignTarget", luaShowAlignTarget }, { "ShowAlignObject", luaShowAlignObject },
     { "ShowAlignCalibMark", luaShowAlignCalibMark }, { "CenterAlignCalibMark", luaCenterAlignCalibMark },
+    { "ShowAlignProduct", luaShowAlignProduct }, { "IsAlignProduct", luaIsAlignProduct },
+    { "GetAlignProductCorners", luaGetAlignProductCorners },
     { "ShowAlignStage", luaShowAlignStage }, { "ShowPickStage", luaShowPickStage },
     { "SpawnProducts", luaSpawnProducts }, { "StepConveyor", luaStepConveyor },
     { "PickAt", luaPickAt }, { "PlaceAt", luaPlaceAt },

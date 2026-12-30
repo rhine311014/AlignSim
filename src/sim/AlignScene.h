@@ -12,6 +12,7 @@
 
 #include "motion/StageKinematics.h"
 
+#include <QColor>
 #include <QMutex>
 #include <QObject>
 #include <QPointF>
@@ -92,13 +93,41 @@ struct AlignDisplay {
     bool bSimulateDefect = false;   // 20261026 ZJH 是否在 Mark 边缘模拟微小缺口/污渍 (测试视觉抗残缺鲁棒性)
 };
 
+// 20261213 ZJH 对位测试产品: 圆角矩形 + 一个圆孔, 一台相机拍整件, 测枢视各种对位方式 (2V2/3V3/4V4/5V5/角+孔/点加边/边对边…)
+// 产品局部坐标: 原点在产品中心, X 沿宽, Y 沿高, +Y = 屏幕上方 (世界 Y 朝下显示时局部 Y 随之翻转, 保证屏幕上永远 1 左上、孔在下)
+// 角点号: 1 左上 2 右上 3 左下 4 右下; 角点 = 两条直边延长线交点 (不带圆角的矩形顶点, 枢视两条找线求交得到的就是它)
+struct TestProduct {
+    bool bEnabled = false;            // 启用测试产品 (开了就不画 Mark 对, 残差改用产品)
+    double dWidth = 35.0;             // 宽 mm (沿产品局部 X)
+    double dHeight = 50.0;            // 高 mm (局部 Y)
+    double dCornerR = 5.0;            // 圆角半径 mm (0 = 尖角; 实际按 effectiveCornerR 夹取)
+    double dHoleDia = 4.0;            // 孔径 mm (0 = 无孔)
+    double dHoleX = 0.0;              // 孔心相对产品中心 X mm
+    double dHoleY = -20.0;            // 孔心相对产品中心 Y mm (默认底边居中、离底边 5 mm)
+    QColor colFill{ 90, 165, 176 };   // 对象填充色 (附图浅青 #BAE0E3 在白底上对比度太低, 默认中青)
+    QColor colHole{ 0, 0, 0 };        // 孔色
+    QColor colTargetLine{ 200, 30, 30 };  // 目标细框颜色
+    double dTargetLineWidth = 0.3;    // 目标细框线宽 mm
+    double dTargetX = 0.0;            // 目标产品中心世界 X (固定不动)
+    double dTargetY = 0.0;            // 目标产品中心世界 Y
+    double dTargetAngle = 0.0;        // 目标产品角度 (度)
+    double dObjectX = 0.0;            // 对象产品中心在平台原点、无来料偏差时的世界 X
+    double dObjectY = 0.0;            // 对象产品中心原点世界 Y
+    double dObjectAngle = 0.0;        // 对象产品原点角度 (度)
+};
+
+// 20261213 ZJH 有效圆角半径: 夹到 [0, 0.25·min(宽, 高)], 保证每条边至少一半是直边 (给找线)
+double effectiveCornerR(const TestProduct& product);
+// 20261213 ZJH 产品局部坐标里第 nIndex (1~4) 个角点 (不带圆角的矩形顶点, +Y 为上; 越界返回原点)
+QPointF productLocalCorner(const TestProduct& product, int nIndex);
+
 // 20261024 ZJH 对位残差
 struct AlignResidual {
     bool bValid = false;              // 是否有 Mark
     double dX = 0.0;                  // 整体 Δx (mm)
     double dY = 0.0;                  // 整体 Δy (mm)
     double dThetaDeg = 0.0;           // 整体 Δθ (度)
-    std::vector<QPointF> vecMarkDelta;  // 每个 Mark 的位置差 (对象 − 目标)
+    std::vector<QPointF> vecMarkDelta;  // 每个 Mark 的位置差 (对象 − 目标); 测试产品启用时为 角1~4 + 孔 (有孔时) 的位置差
 };
 
 // 20261024 ZJH 某个 Mark 在世界中的实时位姿
@@ -128,7 +157,21 @@ public:
     // 返回 false: 未开启固定比例 (像素位置随窗口变化, 无意义) 或下标/相机越界
     bool objectMarkScreenOffset(int nIndex, QPointF& ptOffsetPx) const;
 
-    // 20261024 ZJH 来料偏差 (绕对象 Mark 质心)
+    // 20261213 ZJH 测试产品 (启用时相机视图画产品不画 Mark 对, 残差改用产品)
+    void setProduct(const TestProduct& product);
+    TestProduct product() const;
+    // 20261213 ZJH 对象产品实时位姿 (中心 + 角度; 来料偏差绕对象产品中心 + 平台运动)
+    MarkWorldPose objectProductWorld() const;
+    // 20261213 ZJH 目标 (bTarget=true) / 对象产品局部坐标点 → 世界坐标 (局部 +Y 为屏幕上方, 世界 Y 朝下显示时翻转)
+    QPointF productPointWorld(const QPointF& ptLocal, bool bTarget) const;
+    // 20261213 ZJH 4 个角点世界坐标, 顺序 = 点号 1 左上 2 右上 3 左下 4 右下
+    std::vector<QPointF> productCorners(bool bTarget) const;
+    // 20261213 ZJH 孔心世界坐标
+    QPointF productHoleCenter(bool bTarget) const;
+    // 20261213 ZJH 产品局部 Y 的符号: 世界 Y 朝上显示 +1, 朝下显示 −1 (让局部 +Y 永远是屏幕上方)
+    double productYSign() const;
+
+    // 20261024 ZJH 来料偏差 (绕对象 Mark 质心; 测试产品启用时绕对象产品中心)
     void setObjectOffset(const Pose& offset);
     Pose objectOffset() const;
     // 20261024 ZJH 随机来料偏差: |Δx|,|Δy| ≤ dMaxXY, |Δθ| ≤ dMaxThetaDeg
@@ -150,6 +193,8 @@ public:
     void applyPresetDualCamera();
     void applyPresetTripleCamera();
     void applyPresetQuadCamera();
+    // 20261213 ZJH 预设: 测试产品 (单相机 160×120 视野, 产品启用、默认尺寸, 目标对象都在原点; 原有 Mark 对保留)
+    void applyPresetTestProduct();
 
 signals:
     // 20261024 ZJH 场景配置或来料偏差改变 (平台运动由 Stage::changed 通知)
@@ -165,4 +210,5 @@ private:
     MarkStyle m_style;                      // Mark 外观
     Pose m_objectOffset;                    // 来料偏差
     AlignDisplay m_display;                 // 显示配置
+    TestProduct m_product;                  // 20261213 ZJH 测试产品
 };

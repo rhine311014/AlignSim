@@ -6,6 +6,7 @@
 #include <QObject>
 #include <QMutex>
 #include <cstdint>
+#include <functional>
 #include <vector>
 
 class RegisterBank : public QObject
@@ -23,6 +24,10 @@ public:
     bool readWords(int nAddr, int nCount, std::vector<uint16_t>& vecOut) const;
     // 20261024 ZJH 批量写字; 越界返回 false 且不写入任何数据
     bool writeWords(int nAddr, const std::vector<uint16_t>& vecWords);
+
+    // 20261226 在锁内读改写一段字: fnUpdate 直接改传入的副本, 返回 true 才写回并发信号; 越界返回 false
+    // fnUpdate 里不能再访问本寄存器区 (会死锁)
+    bool updateWords(int nAddr, int nCount, const std::function<bool(std::vector<uint16_t>&)>& fnUpdate);
 
     // 20261024 ZJH 按类型读写的便捷接口 (越界时读返回 0, 写忽略)
     int16_t getInt16(int nAddr) const;

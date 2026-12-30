@@ -1,6 +1,7 @@
 // 20261108 ZJH 小窗与全局热键测试: 常用脚本去重/上限、按钮触发信号、运行状态、关闭=回主界面、WM_HOTKEY 分发
 #include <QtTest>
 
+#include "gui/CommOptionsDialog.h"
 #include "gui/GlobalHotkeys.h"
 #include "gui/MiniPanel.h"
 
@@ -30,6 +31,34 @@ class TestMiniPanel : public QObject
 {
     Q_OBJECT
 private slots:
+    // 20261226 S7 / RTU 参数对话框: 传入什么就返回什么, 只改动显示的那组
+    void commOptionsDialog()
+    {
+        CommOptions opt;
+        opt.serial = { QStringLiteral("COM9"), 14400, QLatin1Char('E'), 2, 17 };
+        opt.s7 = { 1, 2, 300, true };
+        opt.readBack = { 65530, 6, 0 };
+        for (ProtocolType eType : { ProtocolType::ModbusRtu, ProtocolType::SiemensS7 }) {
+            CommOptionsDialog dlg(eType, opt);
+            const CommOptions got = dlg.options();
+            QCOMPARE(got.serial.strPort, opt.serial.strPort);
+            QCOMPARE(got.serial.nBaud, 14400);
+            QCOMPARE(got.serial.chParity, QChar('E'));
+            QCOMPARE(got.serial.nStopBits, 2);
+            QCOMPARE(got.serial.nStation, 17);
+            QCOMPARE(got.s7.nRack, 1);
+            QCOMPARE(got.s7.nSlot, 2);
+            QCOMPARE(got.s7.nDb, 300);
+            QVERIFY(got.s7.bHighWordFirst);
+            QCOMPARE(got.readBack.nStart, 65530);
+            QCOMPARE(got.readBack.nCount, 6);
+            QCOMPARE(got.readBack.nIntervalMs, 0);
+            if (qEnvironmentVariableIsSet("ALIGNSIM_GRAB_DIR")) {  // 人工看界面用
+                QVERIFY(dlg.grab().save(QStringLiteral("%1/dlg_%2.png").arg(qEnvironmentVariable("ALIGNSIM_GRAB_DIR")).arg(static_cast<int>(eType))));
+            }
+        }
+    }
+
     void favoritesDedupAndLimit()
     {
         MiniPanel panel;

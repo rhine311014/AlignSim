@@ -1,6 +1,8 @@
 // 20261024 ZJH PlcServer 实现 (支持 TCP 服务端监听 + TCP 客户端主动连接双模式)
 #include "comm/PlcServer.h"
 
+#include "comm/MasterLink.h"
+#include "comm/SerialSlave.h"
 #include "core/RegisterBank.h"
 
 #include <QHostAddress>
@@ -50,6 +52,15 @@ PlcServer::PlcServer(RegisterBank* pBank, QObject* pParent)
     m_pPollTimer->setInterval(500);
     connect(m_pPollTimer, &QTimer::timeout, this, &PlcServer::onMasterPollTick);
 
+    // 20261226 S7 / RTU 主动连接, RTU 从站
+    m_pLink = new MasterLink(m_pBank, this);
+    connect(m_pLink, &MasterLink::logMessage, this, &PlcServer::logMessage);
+    connect(m_pLink, &MasterLink::stateChanged, this, [this] { emit clientCountChanged(clientCount()); });
+    connect(m_pLink, &MasterLink::wordsRead, this, &PlcServer::applyRemoteWords);
+    m_pSlave = new SerialSlave(m_pBank, this);
+    connect(m_pSlave, &SerialSlave::logMessage, this, &PlcServer::logMessage);
+    connect(m_pSlave, &SerialSlave::stateChanged, this, [this] { emit clientCountChanged(clientCount()); });
+
     if (m_pBank) {
         // 20261026 ZJH 用 DirectConnection 在 writeWords 发生的同一时刻同步检查 m_bUpdatingFromRemote,
         // 防止网络回写触发 QueuedConnection 时 m_bUpdatingFromRemote 已复位导致死循环回写!
@@ -79,7 +90,11 @@ bool PlcServer::start(ProtocolType eType, const QString& strIp, int nPort)
     stop();  // 先停掉旧的监听或客户端连接
     m_bClientMode = false;
     m_eType = eType;
-    m_pProtocol = ProtocolFactory::create(eType);  // 创建协议实例
+    // 20261226 RTU 从站走串口, 不监听 TCP
+    if (eType == ProtocolType::ModbusRtu) {
+        return m_pSlave->start(m_opt.serial);
+    }
+    m_pProtocol = ProtocolFactory::create(eType, m_opt);  // 创建协议实例
     // 20261024 ZJH IP 为空或 0.0.0.0 时监听所有网卡
     const QHostAddress addr = (strIp.isEmpty() || strIp == QStringLiteral("0.0.0.0"))
                                   ? QHostAddress(QHostAddress::AnyIPv4) : QHostAddress(strIp);
@@ -101,7 +116,7 @@ bool PlcServer::start(ProtocolType eType, const QString& strIp, int nPort)
 bool PlcServer::startClient(ProtocolType eType, const QString& strIp, int nPort)
 {
     stop();
-    if (nPort <= 0 || nPort > 65535) {
+    if (eType != ProtocolType::ModbusRtu && (nPort <= 0 || nPort > 65535)) {
         emit logMessage(QStringLiteral("端口无效: %1").arg(nPort), true);
         return false;
     }
@@ -113,10 +128,20 @@ bool PlcServer::startClient(ProtocolType eType, const QString& strIp, int nPort)
     m_bClientMode = true;
     m_bClientRunning = true;
     m_eType = eType;
-    m_pProtocol = ProtocolFactory::create(eType);
+    m_pProtocol = ProtocolFactory::create(eType, m_opt);
     m_strClientHost = (strIp.isEmpty() || strIp == QStringLiteral("0.0.0.0"))
                           ? QStringLiteral("127.0.0.1") : strIp.trimmed();
     m_nClientPort = nPort;
+    // 20261226 S7 要先握手、RTU 走串口: 交给一问一答的主站收发
+    if (usesMasterLink(eType)) {
+        if (eType == ProtocolType::SiemensS7) {
+            m_pLink->startS7(m_strClientHost, m_nClientPort, m_opt);
+        } else {
+            m_pLink->startRtu(m_opt);
+        }
+        emit clientCountChanged(0);
+        return true;
+    }
 
     m_pClientSocket = new QTcpSocket(this);
     m_pClientSocket->setSocketOption(QAbstractSocket::LowDelayOption, 1);
@@ -144,6 +169,8 @@ void PlcServer::stop()
     m_pPollTimer->stop();
     const bool bWasClient = m_bClientRunning;
     m_bClientRunning = false;
+    m_pLink->stop();
+    m_pSlave->stop();
 
     // 20261024 ZJH 先取出所有连接再断开, 避免遍历时 onDisconnected 修改哈希表
     const QList<QTcpSocket*> lstSockets = m_hashBuffers.keys();
@@ -177,8 +204,47 @@ void PlcServer::setClientMasterPoll(bool bEnabled)
     m_pPollTimer->stop();  // 20261026 ZJH 不做后台定时轮询心跳, 仅在本机寄存器被修改时按需单次发送
 }
 
+void PlcServer::setFrameLogEnabled(bool bEnabled)
+{
+    m_bFrameLog = bEnabled;
+    m_pLink->setFrameLogEnabled(bEnabled);
+    m_pSlave->setFrameLogEnabled(bEnabled);
+}
+
+bool PlcServer::isListening() const
+{
+    return m_server.isListening() || m_pSlave->isOpen();
+}
+
+QString PlcServer::targetEndpoint() const
+{
+    return m_eType == ProtocolType::ModbusRtu
+               ? QStringLiteral("%1 站%2").arg(m_opt.serial.strPort).arg(m_opt.serial.nStation)
+               : QStringLiteral("%1:%2").arg(m_strClientHost).arg(m_nClientPort);
+}
+
+void PlcServer::applyRemoteWords(int nAddr, const std::vector<uint16_t>& vecBefore, const std::vector<uint16_t>& vecRemote)
+{
+    m_bUpdatingFromRemote = true;  // 读回的值不再推给对方
+    m_pBank->updateWords(nAddr, static_cast<int>(vecRemote.size()), [&](std::vector<uint16_t>& vecWords) {
+        bool bChanged = false;
+        for (size_t i = 0; i < vecWords.size(); ++i) {
+            // 当前值和发请求时不同 = 脚本刚改过, 对方还没收到, 不能用旧应答盖掉
+            if (vecWords[i] == vecBefore[i] && vecWords[i] != vecRemote[i]) {
+                vecWords[i] = vecRemote[i];
+                bChanged = true;
+            }
+        }
+        return bChanged;
+    });
+    m_bUpdatingFromRemote = false;
+}
+
 bool PlcServer::isClientConnected() const
 {
+    if (m_bClientMode && usesMasterLink(m_eType)) {
+        return m_pLink->isReady();
+    }
     return m_bClientMode && m_pClientSocket && m_pClientSocket->state() == QAbstractSocket::ConnectedState;
 }
 
@@ -231,6 +297,11 @@ void PlcServer::onLocalRegistersChanged(int nAddr, int nCount)
     if (!isClientConnected() || !m_bClientMasterPoll || m_bUpdatingFromRemote || nCount <= 0) {
         return;
     }
+    // 20261226 S7 / RTU: 整段拆帧排队, 不截断
+    if (usesMasterLink(m_eType)) {
+        m_pLink->queueWrite(nAddr, nCount);
+        return;
+    }
     // 20261026 ZJH 本机寄存器修改时(如脚本写入 D100~D114 或手动改表), 客户端自动将变更推送写入远端服务端
     clientSendWrite(nAddr, std::min(nCount, 64));
 }
@@ -239,6 +310,9 @@ bool PlcServer::clientSendWrite(int nStartAddr, int nWordCount)
 {
     if (!isClientConnected() || nStartAddr < 0 || nWordCount <= 0) {
         return false;
+    }
+    if (usesMasterLink(m_eType)) {
+        return m_pLink->queueWrite(nStartAddr, nWordCount);
     }
     const QByteArray baFrame = buildClientWriteFrame(nStartAddr, nWordCount);
     if (baFrame.isEmpty()) {
@@ -256,6 +330,9 @@ bool PlcServer::clientSendRead(int nStartAddr, int nWordCount)
 {
     if (!isClientConnected() || nStartAddr < 0 || nWordCount <= 0) {
         return false;
+    }
+    if (usesMasterLink(m_eType)) {
+        return m_pLink->queueRead(nStartAddr, nWordCount);
     }
     const QByteArray baFrame = buildClientReadFrame(nStartAddr, nWordCount);
     if (baFrame.isEmpty()) {
@@ -645,7 +722,8 @@ QByteArray PlcServer::buildClientWriteFrame(int nAddr, int nCount) const
 QString PlcServer::frameToText(const QByteArray& baFrame) const
 {
     // 20261024 ZJH 二进制协议显示十六进制, 文本协议显示可读文本 (CR/LF 转义)
-    if (m_eType == ProtocolType::McBinary || m_eType == ProtocolType::KeyenceMcBinary || m_eType == ProtocolType::ModbusTcp) {
+    if (m_eType == ProtocolType::McBinary || m_eType == ProtocolType::KeyenceMcBinary || m_eType == ProtocolType::ModbusTcp
+        || m_eType == ProtocolType::SiemensS7) {
         return QString::fromLatin1(baFrame.toHex(' ').toUpper());
     }
     QString strText = QString::fromLatin1(baFrame);
