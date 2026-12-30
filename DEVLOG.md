@@ -2,6 +2,12 @@
 
 ## [2026-12-30]
 
+### 13:00 - 合并标定板与 S7 / Modbus RTU
+- **修改文件**: `DEVLOG.md` (合并冲突, 两边记录都保留)
+- **修改类型**: 合并
+- **修改内容**: 用户要求合并并重新编译。claude/calib-boards 已合到 main (0894e24); 分支 claude/merge-all 在此之上再合 claude/s7-modbus-rtu, 代码无冲突; 该分支 Release 编译 0 警告, ctest 9/9
+- **关联功能**: 相机内参标定板、PLC 通信
+
 ### 12:55 - 标定板扩展到 16 种 (康耐视 / Halcon / OpenCV / Kalibr)
 - **修改文件**: `src/sim/CalibPatterns.h/.cpp` (新增), `src/sim/MarkerDictData.h` (新增), `src/sim/CalibBoard.h/.cpp`, `src/sim/DataMatrix.h/.cpp`, `src/gui/CalibBoardPage.h/.cpp`, `src/core/AppConfig.cpp`, `CMakeLists.txt`, `tests/test_board.cpp`, `tests/test_datamatrix.cpp`, `tests/verify_boards.py` (新增), `联调说明.md`
 - **修改类型**: 新增 / 修改
